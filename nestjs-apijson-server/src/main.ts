@@ -5,52 +5,44 @@ import helmet from 'helmet';
 import compression from 'compression';
 import { AppModule } from './app.module';
 import { APIJSONExceptionFilter } from './common/filters/apijson-exception.filter';
-import { LoggingInterceptor } from './common/interceptors/logging.interceptor';
-import process from "node:process";
+import process from 'node:process';
 
 /**
- * 应用启动函数
+ * 应用启动：全局前缀默认为空（对齐官方端点 /get /post ...）
+ * 可通过 GLOBAL_PREFIX 环境变量配置前缀
  */
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   const reflector = app.get(Reflector);
 
-  // 启用 CORS
   app.enableCors({
-    origin: '*',
+    origin: true,
     credentials: true,
   });
 
-  // 启用压缩
   app.use(compression());
-
-  // 启用安全头
   app.use(helmet());
 
-  // 全局验证管道
   app.useGlobalPipes(
     new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
+      whitelist: false,
       transform: true,
+      forbidNonWhitelisted: false,
     }),
   );
 
-  // 全局异常过滤器
   app.useGlobalFilters(new APIJSONExceptionFilter());
 
-  // 全局拦截器
-  app.useGlobalInterceptors(new LoggingInterceptor(reflector));
+  const globalPrefix = process.env.GLOBAL_PREFIX ?? '';
+  if (globalPrefix) {
+    app.setGlobalPrefix(globalPrefix);
+  }
 
-  // 设置全局前缀
-  app.setGlobalPrefix('api');
-
-  // Swagger 配置
   const config = new DocumentBuilder()
     .setTitle('APIJSON Server API')
-    .setDescription('基于 NestJS 的 APIJSON 服务器实现')
-    .setVersion('1.0.0')
-    .addTag('apijson', 'APIJSON 接口')
+    .setDescription('基于 NestJS 的 APIJSON 官方对齐实现（/get /head /gets /heads /post /put /delete /crud）')
+    .setVersion('2.0.0')
+    .addTag('apijson', 'APIJSON 官方端点')
     .addBearerAuth()
     .build();
 
@@ -58,11 +50,10 @@ async function bootstrap() {
   SwaggerModule.setup('docs', app, documentFactory);
 
   const port = process.env.PORT || 3000;
-  await app.listen(port,()=>{
-    console.log(`http://127.0.0.1:${process.env.PORT}`);
+  await app.listen(port, () => {
+    console.log(`APIJSON server: http://127.0.0.1:${port}`);
   });
 
-  console.log(`🚀 Application is running on: http://localhost:${port}`);
   console.log(`📚 API documentation: http://localhost:${port}/docs`);
 }
 

@@ -1,15 +1,13 @@
-import { Test, TestingModule } from '@nestjs/testing';
+﻿import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { DatabaseService } from './database.service';
-import mysql from 'mysql2/promise';
+import * as mysql from 'mysql2/promise';
 import { vi } from 'vitest';
 
-// Mock mysql2/promise
-vi.mock('mysql2/promise', () => ({
-  default: {
-    createPool: vi.fn(),
-  },
-}));
+// Mock mysql2/promise: automock ensures service and spec share the same mock instance
+vi.mock('mysql2/promise');
+
+const mockedMysql = vi.mocked(mysql);
 
 describe('DatabaseService', () => {
   let service: DatabaseService;
@@ -37,7 +35,7 @@ describe('DatabaseService', () => {
 
   const mockSQLiteConfig = {
     type: 'sqlite',
-    database: './test.db',
+    database: ':memory:',
   };
 
   beforeEach(async () => {
@@ -52,7 +50,7 @@ describe('DatabaseService', () => {
     };
 
     // Mock mysql2 createPool
-    (mysql.createPool as any).mockReturnValue(mockPool);
+    (mockedMysql.createPool as any).mockReturnValue(mockPool);
 
     // Create mock ConfigService
     mockConfigService = {
@@ -64,17 +62,7 @@ describe('DatabaseService', () => {
       }),
     } as any;
 
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        DatabaseService,
-        {
-          provide: ConfigService,
-          useValue: mockConfigService,
-        },
-      ],
-    }).compile();
-
-    service = module.get<DatabaseService>(DatabaseService);
+    service = new DatabaseService(mockConfigService as any);
     
     // Initialize service
     await service.onModuleInit();
@@ -111,17 +99,7 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: postgresMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const postgresService = module.get<DatabaseService>(DatabaseService);
+      const postgresService = new DatabaseService(postgresMockConfigService as any);
       await postgresService.onModuleInit();
       expect(postgresService).toBeDefined();
       await postgresService.close();
@@ -137,17 +115,7 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: sqliteMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const sqliteService = module.get<DatabaseService>(DatabaseService);
+      const sqliteService = new DatabaseService(sqliteMockConfigService as any);
       await sqliteService.onModuleInit();
       expect(sqliteService).toBeDefined();
       await sqliteService.close();
@@ -163,17 +131,8 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      await expect(
-        Test.createTestingModule({
-          providers: [
-            DatabaseService,
-            {
-              provide: ConfigService,
-              useValue: invalidMockConfigService,
-            },
-          ],
-        }).compile()
-      ).rejects.toThrow('不支持的数据库类型: mongodb');
+      const invalidSvc = new DatabaseService(invalidMockConfigService as any);
+      await expect(invalidSvc.onModuleInit()).rejects.toThrow('不支持的数据库类型: mongodb');
     });
   });
 
@@ -228,17 +187,7 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: postgresMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const postgresService = module.get<DatabaseService>(DatabaseService);
+      const postgresService = new DatabaseService(postgresMockConfigService as any);
       await postgresService.onModuleInit();
       const result = await postgresService.query('SELECT * FROM users');
 
@@ -249,7 +198,7 @@ describe('DatabaseService', () => {
   });
 
   describe('query - SQLite', () => {
-    it('应该返回模拟的SQLite查询结果', async () => {
+    it('应该执行真实SQLite查询并返回行集', async () => {
       const sqliteMockConfigService = {
         get: vi.fn((key: string) => {
           if (key === 'database') {
@@ -259,22 +208,52 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: sqliteMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const sqliteService = module.get<DatabaseService>(DatabaseService);
+      const sqliteService = new DatabaseService(sqliteMockConfigService as any);
       await sqliteService.onModuleInit();
-      const result = await sqliteService.query('SELECT * FROM users');
+      await sqliteService.query('CREATE TABLE IF NOT EXISTS `probe` (`id` INTEGER PRIMARY KEY, `name` TEXT)', []);
+      await sqliteService.query("INSERT INTO `probe` (`name`) VALUES ('hello')", []);
+      const result = await sqliteService.query('SELECT * FROM `probe`', []);
 
-      expect(result.rows).toEqual([]);
-      expect(result.rowCount).toBe(0);
+      expect(result.rows).toHaveLength(1);
+      expect(result.rows[0].name).toBe('hello');
+      expect(result.rowCount).toBe(1);
+      await sqliteService.close();
+    });
+
+    it('SQLite写语句应返回MySQL兼容影响信息', async () => {
+      const sqliteMockConfigService = {
+        get: vi.fn((key: string) => {
+          if (key === 'database') {
+            return { type: 'sqlite', database: ':memory:' };
+          }
+          return undefined;
+        }),
+      } as any;
+
+      const sqliteService = new DatabaseService(sqliteMockConfigService as any);
+      await sqliteService.onModuleInit();
+      await sqliteService.query('CREATE TABLE IF NOT EXISTS `probe2` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `n` INTEGER)', []);
+      const write = await sqliteService.query('INSERT INTO `probe2` (`n`) VALUES (7)', []);
+
+      expect(write.affectedRows).toBe(1);
+      expect(write.insertId).toBe(1);
+      await sqliteService.close();
+    });
+
+    it('SQLite应返回不存在的表的查询错误', async () => {
+      const sqliteMockConfigService = {
+        get: vi.fn((key: string) => {
+          if (key === 'database') {
+            return mockSQLiteConfig;
+          }
+          return undefined;
+        }),
+      } as any;
+
+      const sqliteService = new DatabaseService(sqliteMockConfigService as any);
+      await sqliteService.onModuleInit();
+
+      await expect(sqliteService.query('SELECT * FROM `users`', [])).rejects.toThrow();
       await sqliteService.close();
     });
   });
@@ -456,17 +435,7 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: postgresMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const postgresService = module.get<DatabaseService>(DatabaseService);
+      const postgresService = new DatabaseService(postgresMockConfigService as any);
       await postgresService.onModuleInit();
       const result = await postgresService.testConnection();
 
@@ -502,17 +471,7 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: postgresMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const postgresService = module.get<DatabaseService>(DatabaseService);
+      const postgresService = new DatabaseService(postgresMockConfigService as any);
       await postgresService.onModuleInit();
       const version = await postgresService.getDatabaseVersion();
 
@@ -617,20 +576,10 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: postgresMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const postgresService = module.get<DatabaseService>(DatabaseService);
+      const postgresService = new DatabaseService(postgresMockConfigService as any);
       await postgresService.onModuleInit();
 
-      await expect(postgresService.executeTransaction([])).rejects.toThrow('事务功能仅支持MySQL');
+      await expect(postgresService.executeTransaction([])).rejects.toThrow('事务功能仅支持MySQL与SQLite');
       await postgresService.close();
     });
 
@@ -654,6 +603,9 @@ describe('DatabaseService', () => {
       mockPool.end.mockRejectedValue(new Error('Close failed'));
 
       await expect(service.close()).rejects.toThrow('Close failed');
+      // 关闭失败后 mysqlPool 保持非空，重置 mock 避免 afterEach 二次 close 产生未处理 rejection
+      mockPool.end.mockReset();
+      mockPool.end.mockResolvedValue(undefined);
     });
 
     it('应该成功关闭PostgreSQL连接', async () => {
@@ -666,17 +618,7 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: postgresMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const postgresService = module.get<DatabaseService>(DatabaseService);
+      const postgresService = new DatabaseService(postgresMockConfigService as any);
       await postgresService.onModuleInit();
       await expect(postgresService.close()).resolves.not.toThrow();
     });
@@ -691,17 +633,7 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      const module: TestingModule = await Test.createTestingModule({
-        providers: [
-          DatabaseService,
-          {
-            provide: ConfigService,
-            useValue: sqliteMockConfigService,
-          },
-        ],
-      }).compile();
-
-      const sqliteService = module.get<DatabaseService>(DatabaseService);
+      const sqliteService = new DatabaseService(sqliteMockConfigService as any);
       await sqliteService.onModuleInit();
       await expect(sqliteService.close()).resolves.not.toThrow();
     });
@@ -718,17 +650,8 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      await expect(
-        Test.createTestingModule({
-          providers: [
-            DatabaseService,
-            {
-              provide: ConfigService,
-              useValue: invalidMockConfigService,
-            },
-          ],
-        }).compile()
-      ).rejects.toThrow('不支持的数据库类型: mongodb');
+      const invalidSvc = new DatabaseService(invalidMockConfigService as any);
+      await expect(invalidSvc.onModuleInit()).rejects.toThrow('不支持的数据库类型: mongodb');
     });
 
     it('应该拒绝不支持的数据库类型获取表结构', async () => {
@@ -741,17 +664,8 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      await expect(
-        Test.createTestingModule({
-          providers: [
-            DatabaseService,
-            {
-              provide: ConfigService,
-              useValue: invalidMockConfigService,
-            },
-          ],
-        }).compile()
-      ).rejects.toThrow('不支持的数据库类型: mongodb');
+      const invalidSvc = new DatabaseService(invalidMockConfigService as any);
+      await expect(invalidSvc.onModuleInit()).rejects.toThrow('不支持的数据库类型: mongodb');
     });
 
     it('应该拒绝不支持的数据库类型获取表列表', async () => {
@@ -764,17 +678,8 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      await expect(
-        Test.createTestingModule({
-          providers: [
-            DatabaseService,
-            {
-              provide: ConfigService,
-              useValue: invalidMockConfigService,
-            },
-          ],
-        }).compile()
-      ).rejects.toThrow('不支持的数据库类型: mongodb');
+      const invalidSvc = new DatabaseService(invalidMockConfigService as any);
+      await expect(invalidSvc.onModuleInit()).rejects.toThrow('不支持的数据库类型: mongodb');
     });
 
     it('应该拒绝不支持的数据库类型关闭连接', async () => {
@@ -787,17 +692,8 @@ describe('DatabaseService', () => {
         }),
       } as any;
 
-      await expect(
-        Test.createTestingModule({
-          providers: [
-            DatabaseService,
-            {
-              provide: ConfigService,
-              useValue: invalidMockConfigService,
-            },
-          ],
-        }).compile()
-      ).rejects.toThrow('不支持的数据库类型: mongodb');
+      const invalidSvc = new DatabaseService(invalidMockConfigService as any);
+      await expect(invalidSvc.onModuleInit()).rejects.toThrow('不支持的数据库类型: mongodb');
     });
   });
 

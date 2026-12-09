@@ -169,6 +169,10 @@ export interface DatabaseConfig {
   connectionLimit: number;
   acquireTimeout: number;
   timeout: number;
+  /** SQLite 专用：库文件路径（默认取 database，支持 :memory:） */
+  storage?: string;
+  /** SQLite 专用：启动时自动建业务表并灌入演示数据，默认 true */
+  seed?: boolean;
 }
 
 /**

@@ -36,7 +36,7 @@ export class AdvancedFeaturesService {
     for (const subquery of subqueries) {
       try {
         const queryResult = await this.databaseService.query(subquery.sql, subquery.params);
-        const data = Array.isArray(queryResult) ? queryResult : [];
+        const data = this.databaseService.normalizeRows(queryResult);
 
         results.set(subquery.alias, data);
       } catch (error) {
@@ -193,7 +193,7 @@ export class AdvancedFeaturesService {
 
     const query = this.buildAggregateQuery(tableName, aggregateFunction, column, where);
     const result = await this.databaseService.query(query.sql, query.params);
-    const data = Array.isArray(result) ? result : [];
+    const data = this.databaseService.normalizeRows(result);
 
     if (data.length > 0) {
       const aggregateKey = Object.keys(data[0])[0];
@@ -258,7 +258,7 @@ export class AdvancedFeaturesService {
     const query = this.buildGroupAggregateQuery(tableName, groupBy, aggregateFunctions, where);
     const result = await this.databaseService.query(query.sql, query.params);
 
-    return Array.isArray(result) ? result : [];
+    return this.databaseService.normalizeRows(result);
   }
 
   /**

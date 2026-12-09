@@ -68,6 +68,24 @@ export class CacheService {
   }
 
   /**
+   * 按前缀批量删除缓存（写操作失效对应表缓存）
+   */
+  async delByPrefix(prefix: string): Promise<number> {
+    const fullPrefix = this.getPrefixedKey(prefix);
+    let removed = 0;
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(fullPrefix)) {
+        this.cache.delete(key);
+        removed++;
+      }
+    }
+    if (removed > 0) {
+      this.logger.debug(`按前缀删除缓存: ${fullPrefix}, 数量: ${removed}`);
+    }
+    return removed;
+  }
+
+  /**
    * 检查缓存值是否存在
    */
   async exists(key: string): Promise<boolean> {

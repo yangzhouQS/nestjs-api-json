@@ -2,6 +2,13 @@ import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/commo
 import { ConfigService } from '@nestjs/config';
 import { DatabaseConfig } from '@/interfaces/apijson-request.interface';
 import * as mysql from 'mysql2/promise';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  executeSqliteStatement,
+  openSqliteDatabase,
+  runSqliteTransaction,
+} from './sqlite-adapter';
+import { seedSqliteDatabase } from './sqlite-seeder';
 
 /**
  * MySQL连接池类型
@@ -14,7 +21,7 @@ interface MySQLPool {
 
 /**
  * 数据库服务
- * 完整实现MySQL功能，PostgreSQL和SQLite保持模拟实现
+ * MySQL：mysql2 连接池完整实现；SQLite：node:sqlite 真实实现（含业务表自动建库）；PostgreSQL 保持模拟
  */
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
@@ -22,6 +29,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly config: DatabaseConfig;
   private connection: { type: string; config: DatabaseConfig; pool?: MySQLPool } | null = null;
   private mysqlPool: mysql.Pool | null = null;
+  private sqliteDb: DatabaseSync | null = null;
   private initialized = false;
 
   constructor(private readonly configService: ConfigService) {
@@ -66,6 +74,66 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error(`SQL语句执行失败: ${error.message}`, error.stack);
       throw error;
+    }
+  }
+
+  /**
+   * SELECT 查询结果归一化为行数组
+   */
+  normalizeRows(result: any): any[] {
+    if (Array.isArray(result)) {
+      return result;
+    }
+    if (result && Array.isArray(result.rows)) {
+      return result.rows;
+    }
+    if (result && Array.isArray(result.data)) {
+      return result.data;
+    }
+    return [];
+  }
+
+  /**
+   * 请求级事务：fn 内的所有查询共用同一连接，任一异常整体回滚
+   * 对齐官方 CRUD 事务语义（MySQL 连接事务 / SQLite 同库串行事务）
+   */
+  async runInTransaction<T>(fn: (txQuery: (sql: string, params?: any[]) => Promise<any>) => Promise<T>): Promise<T> {
+    if (this.config.type === 'sqlite') {
+      const db = this.sqliteDb;
+      if (!db) {
+        throw new Error('SQLite数据库未初始化');
+      }
+      return runSqliteTransaction(db, async () => {
+        const txQuery = async (sql: string, params: any[] = []) => executeSqliteStatement(db, sql, params);
+        return fn(txQuery);
+      });
+    }
+    if (!this.mysqlPool) {
+      throw new Error('MySQL连接池未初始化');
+    }
+    const conn = await this.mysqlPool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const txQuery = async (sql: string, params: any[] = []) => {
+        const [result] = await conn.query(sql, params);
+        const isResultSetHeader = result && typeof result === 'object' && 'affectedRows' in result && 'insertId' in result;
+        if (isResultSetHeader) {
+          return result;
+        }
+        return { rows: Array.isArray(result) ? result : [], rowCount: Array.isArray(result) ? result.length : 0 };
+      };
+      const outcome = await fn(txQuery);
+      await conn.commit();
+      return outcome;
+    } catch (error) {
+      try {
+        await conn.rollback();
+      } catch (rollbackError) {
+        this.logger.error(`事务回滚失败: ${(rollbackError as Error).message}`);
+      }
+      throw error;
+    } finally {
+      conn.release();
     }
   }
 
@@ -134,9 +202,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           connection.release();
           return true;
         case 'postgres':
-        case 'sqlite':
           // 模拟连接测试
           return true;
+        case 'sqlite': {
+          if (!this.sqliteDb) {
+            throw new Error('SQLite数据库未初始化');
+          }
+          this.sqliteDb.prepare('SELECT 1 AS ok').get();
+          return true;
+        }
         default:
           throw new Error(`不支持的数据库类型: ${this.config.type}`);
       }
@@ -159,8 +233,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           return result.rows[0]?.version || 'unknown';
         case 'postgres':
           return 'PostgreSQL (模拟)';
-        case 'sqlite':
-          return 'SQLite (模拟)';
+        case 'sqlite': {
+          if (!this.sqliteDb) {
+            throw new Error('SQLite数据库未初始化');
+          }
+          const row = this.sqliteDb.prepare('SELECT sqlite_version() AS version').get() as any;
+          return `SQLite ${row?.version ?? 'unknown'}`;
+        }
         default:
           throw new Error(`不支持的数据库类型: ${this.config.type}`);
       }
@@ -193,12 +272,23 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
             unit: 'MB'
           };
         case 'postgres':
-        case 'sqlite':
           return {
             database: this.config.database || 'unknown',
             size: 0,
             unit: 'MB'
           };
+        case 'sqlite': {
+          if (!this.sqliteDb) {
+            throw new Error('SQLite数据库未初始化');
+          }
+          const pageCount = this.sqliteDb.prepare('PRAGMA page_count').get() as any;
+          const pageSize = this.sqliteDb.prepare('PRAGMA page_size').get() as any;
+          return {
+            database: this.config.database || 'unknown',
+            size: Number(((Number(pageCount?.page_count ?? 0) * Number(pageSize?.page_size ?? 0)) / 1024 / 1024).toFixed(2)),
+            unit: 'MB',
+          };
+        }
         default:
           throw new Error(`不支持的数据库类型: ${this.config.type}`);
       }
@@ -218,8 +308,21 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async executeTransaction(queries: Array<{ sql: string; params?: any[] }>): Promise<any[]> {
     this.logger.debug(`执行事务，查询数量: ${queries.length}`);
 
+    if (this.config.type === 'sqlite') {
+      if (!this.sqliteDb) {
+        throw new Error('SQLite数据库未初始化');
+      }
+      return runSqliteTransaction(this.sqliteDb, async () => {
+        const results: any[] = [];
+        for (const query of queries) {
+          results.push(executeSqliteStatement(this.sqliteDb!, query.sql, query.params || []));
+        }
+        return results;
+      });
+    }
+
     if (this.config.type !== 'mysql') {
-      throw new Error('事务功能仅支持MySQL');
+      throw new Error('事务功能仅支持MySQL与SQLite');
     }
 
     const connection = await this.mysqlPool!.getConnection();
@@ -318,15 +421,30 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 初始化SQLite连接
+   * 初始化SQLite连接（node:sqlite 真实实现 + 可选自动建表灌种子数据）
    */
   private initializeSQLiteConnection(): void {
     this.logger.debug('初始化SQLite连接');
-    // 简单实现：创建模拟连接
-    this.connection = {
-      type: 'sqlite',
-      config: this.config,
-    };
+
+    try {
+      const sqliteConfig = this.config as any;
+      this.sqliteDb = openSqliteDatabase(
+        sqliteConfig.storage || sqliteConfig.database || ':memory:',
+      );
+      if (sqliteConfig.seed !== false) {
+        seedSqliteDatabase(this.sqliteDb);
+        this.logger.log(`SQLite数据库已就绪并完成业务表初始化: ${sqliteConfig.storage || sqliteConfig.database || ':memory:'}`);
+      } else {
+        this.logger.log(`SQLite数据库已就绪（跳过自动建表）: ${sqliteConfig.storage || sqliteConfig.database || ':memory:'}`);
+      }
+      this.connection = {
+        type: 'sqlite',
+        config: this.config,
+      };
+    } catch (error) {
+      this.logger.error(`SQLite连接初始化失败: ${(error as Error).message}`, (error as Error).stack);
+      throw error;
+    }
   }
 
   /**
@@ -378,15 +496,21 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 执行SQLite查询
+   * 执行SQLite查询（node:sqlite 真实实现，结果归一化为 MySQL 兼容形态）
    */
   private async executeSQLiteQuery(sql: string, params: any[]): Promise<any> {
     this.logger.debug(`执行SQLite查询: ${sql}, 参数: ${JSON.stringify(params)}`);
-    // 简单实现：返回模拟数据
-    return {
-      rows: [],
-      rowCount: 0,
-    };
+
+    if (!this.sqliteDb) {
+      throw new Error('SQLite数据库未初始化');
+    }
+
+    try {
+      return executeSqliteStatement(this.sqliteDb, sql, params);
+    } catch (error) {
+      this.logger.error(`SQLite查询执行失败: ${(error as Error).message}`, (error as Error).stack);
+      throw error;
+    }
   }
 
   /**
@@ -524,16 +648,80 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 获取SQLite表结构
+   * 获取SQLite表结构（PRAGMA table_info / index_list / index_info / foreign_key_list）
    */
   private async getSQLiteTableSchema(tableName: string): Promise<any> {
     this.logger.debug(`获取SQLite表结构: ${tableName}`);
-    // 简单实现：返回模拟数据
-    return {
-      tableName,
-      columns: [],
-      indexes: [],
-    };
+
+    if (!this.sqliteDb) {
+      throw new Error('SQLite数据库未初始化');
+    }
+
+    const db = this.sqliteDb;
+    if (!/^[A-Za-z0-9_]+$/.test(tableName)) {
+      throw new Error(`非法表名: ${tableName}`);
+    }
+    const tableColumns = db.prepare(`PRAGMA table_info(\`${tableName}\`)`).all() as any[];
+    if (tableColumns.length === 0) {
+      return { tableName, comment: '', columns: [], indexes: [], foreignKeys: [] };
+    }
+
+    const createSqlRow = db.prepare('SELECT sql FROM sqlite_master WHERE type = \'table\' AND name = ?').get(tableName) as any;
+    const createSql = String(createSqlRow?.sql ?? '');
+    const autoIncrement = /AUTOINCREMENT/i.test(createSql) || /`id`[^,]*INTEGER[^,]*PRIMARY KEY/i.test(createSql);
+
+    const columns = tableColumns.map((col) => ({
+      name: col.name,
+      type: String(col.type || 'BLOB').toLowerCase(),
+      fullType: String(col.type || 'BLOB'),
+      nullable: !col.notnull,
+      primaryKey: col.pk > 0,
+      autoIncrement: col.pk > 0 && autoIncrement && String(col.type).toUpperCase() === 'INTEGER',
+      default: col.dflt_value,
+      comment: '',
+    }));
+
+    const indexRows = db.prepare(`PRAGMA index_list(\`${tableName}\`)`).all() as any[];
+    const indexes = [];
+    for (const idx of indexRows) {
+      const indexName = String(idx.name).replace(/`/g, '');
+      const idxColumns = db.prepare(`PRAGMA index_info(\`${indexName}\`)`).all() as any[];
+      indexes.push({
+        name: idx.name,
+        columns: idxColumns.map((c) => ({
+          columnName: c.name,
+          nonUnique: !idx.unique,
+          seqInIndex: c.seqno + 1,
+        })),
+        unique: !!idx.unique,
+        primary: idx.origin === 'pk',
+      });
+    }
+
+    const fkRows = db.prepare(`PRAGMA foreign_key_list(\`${tableName}\`)`).all() as any[];
+    const foreignKeys = fkRows.map((fk) => ({
+      constraintName: `fk_${tableName}_${fk.from}`,
+      columnName: fk.from,
+      referencedTable: fk.table,
+      referencedColumn: fk.to,
+    }));
+
+    // INTEGER PRIMARY KEY（rowid 主键）不产生实体索引：按列元数据合成 PRIMARY 索引
+    const pkColumns = tableColumns.filter((col) => col.pk > 0);
+    if (pkColumns.length > 0 && !indexes.some((i) => i.primary)) {
+      indexes.push({
+        name: 'PRIMARY',
+        columns: pkColumns.map((col, index) => ({
+          columnName: col.name,
+          nonUnique: false,
+          seqInIndex: index + 1,
+        })),
+        unique: true,
+        primary: true,
+      });
+    }
+
+    return { tableName, comment: '', columns, indexes, foreignKeys };
   }
 
   /**
@@ -577,8 +765,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
    */
   private async getSQLiteTables(): Promise<string[]> {
     this.logger.debug('获取SQLite所有表');
-    // 简单实现：返回模拟数据
-    return [];
+
+    if (!this.sqliteDb) {
+      throw new Error('SQLite数据库未初始化');
+    }
+
+    const rows = this.sqliteDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+      .all() as any[];
+    return rows.map((row) => row.name);
   }
 
   /**
@@ -641,7 +836,16 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
    */
   private async closeSQLiteConnection(): Promise<void> {
     this.logger.debug('关闭SQLite连接');
-    // 简单实现：清空连接
-    this.connection = null;
+    if (this.sqliteDb) {
+      try {
+        this.sqliteDb.close();
+        this.sqliteDb = null;
+        this.connection = null;
+        this.logger.log('SQLite连接已关闭');
+      } catch (error) {
+        this.logger.error(`关闭SQLite连接失败: ${(error as Error).message}`, (error as Error).stack);
+        throw error;
+      }
+    }
   }
 }

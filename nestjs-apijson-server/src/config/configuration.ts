@@ -13,21 +13,28 @@ export default registerAs('app', () => ({
 
 /**
  * 数据库配置
+ * DB_TYPE=sqlite 时基于 node:sqlite 本地模拟：DB_STORAGE 指定库文件（默认 data/apijson.db，支持 :memory:），
+ * DB_SQLITE_SEED=false 可关闭启动时自动建业务表与演示数据
  */
-export const databaseConfig = registerAs('database', () => ({
-  type: process.env.DB_TYPE || 'sqlite',
-  host: process.env.DB_HOST || 'localhost',
-  port: parseInt(process.env.DB_PORT, 10) || 3306,
-  username: process.env.DB_USERNAME || 'root',
-  password: process.env.DB_PASSWORD || '',
-  database: process.env.DB_DATABASE || 'apijson',
-  synchronize: process.env.DB_SYNCHRONIZE === 'true',
-  logging: process.env.DB_LOGGING === 'true',
-  ssl: process.env.DB_SSL === 'true',
-  connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT, 10) || 10,
-  acquireTimeout: parseInt(process.env.DB_ACQUIRE_TIMEOUT, 10) || 60000,
-  timeout: parseInt(process.env.DB_TIMEOUT, 10) || 60000,
-}));
+export const databaseConfig = registerAs('database', () => {
+  const type = process.env.DB_TYPE || 'sqlite';
+  return {
+    type,
+    host: process.env.DB_HOST || 'localhost',
+    port: parseInt(process.env.DB_PORT, 10) || 3306,
+    username: process.env.DB_USERNAME || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: process.env.DB_DATABASE || (type === 'sqlite' ? 'data/apijson.db' : 'apijson'),
+    storage: process.env.DB_STORAGE || undefined,
+    seed: process.env.DB_SQLITE_SEED !== 'false',
+    synchronize: process.env.DB_SYNCHRONIZE === 'true',
+    logging: process.env.DB_LOGGING === 'true',
+    ssl: process.env.DB_SSL === 'true',
+    connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT, 10) || 10,
+    acquireTimeout: parseInt(process.env.DB_ACQUIRE_TIMEOUT, 10) || 60000,
+    timeout: parseInt(process.env.DB_TIMEOUT, 10) || 60000,
+  };
+});
 
 /**
  * JWT配置

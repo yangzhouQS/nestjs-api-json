@@ -1,0 +1,23 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+
+# 本地 SQLite 模拟数据库文件
+data/
+
+# 日志
+logs/
+*.log
+
+# 环境配置
+.env.local
+.env.*.local
+
+# 测试与覆盖率
+coverage/
+
+# IDE
+.idea/
+.vscode/
