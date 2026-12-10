@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { parseConditionKey, buildConditionSQL, BuildContext } from './operator-registry';
+import { parseConditionKey, buildConditionSQL, toMysqlJsonPath, BuildContext } from './operator-registry';
+import { stripTableQualifier } from './sql-builder';
 
 const ctx: BuildContext = { quote: '`' };
 
@@ -113,5 +114,42 @@ describe('parseConditionKey 官方后缀语义', () => {
 
   it('非法列名抛 406', () => {
     expect(() => buildConditionSQL(parseConditionKey('bad-col>', 1)!, ctx)).toThrowError();
+  });
+});
+
+describe('JSON 路径生成（MySQL 与 SQLite 都要合法）', () => {
+  it('数字键段按数组下标书写，MySQL 不接受 $.0', () => {
+    expect(toMysqlJsonPath('0')).toBe('$[0]');
+    expect(toMysqlJsonPath('$.0')).toBe('$[0]');
+    expect(toMysqlJsonPath('$.items.2.name')).toBe('$.items[2].name');
+  });
+
+  it('名字键段加双引号，兼容连字符、空格与引号', () => {
+    expect(toMysqlJsonPath('name')).toBe('$."name"');
+    expect(toMysqlJsonPath('a.b')).toBe('$."a"."b"');
+    expect(toMysqlJsonPath('user-name')).toBe('$."user-name"');
+  });
+
+  it('已是完整路径时原样保留（只归一数字键段）；空路径回到根', () => {
+    expect(toMysqlJsonPath('$[1].x')).toBe('$[1].x');
+    expect(toMysqlJsonPath('$."quoted key"')).toBe('$."quoted key"');
+    expect(toMysqlJsonPath('')).toBe('$');
+  });
+
+  it('}{ 条件绑定的参数是归一后的路径', () => {
+    const built = buildConditionSQL(parseConditionKey('tags}{', '0')!, ctx);
+    expect(built.sql).toBe('JSON_CONTAINS_PATH(`tags`, \'one\', ?)');
+    expect(built.params).toEqual(['$[0]']);
+  });
+});
+
+describe('UNION 排序用的表名限定剥离', () => {
+  it('简单列引用去掉表名，其他表达式原样返回', () => {
+    expect(stripTableQualifier('User.id')).toBe('id');
+    expect(stripTableQualifier('`User`.`id`')).toBe('id');
+    expect(stripTableQualifier('`Login`.userId')).toBe('userId');
+    expect(stripTableQualifier('count(id)')).toBe('count(id)');
+    expect(stripTableQualifier('id')).toBe('id');
+    expect(stripTableQualifier('User.id + 1')).toBe('User.id + 1');
   });
 });

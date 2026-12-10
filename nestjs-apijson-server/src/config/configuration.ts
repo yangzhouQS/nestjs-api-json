@@ -1,4 +1,5 @@
 import { registerAs } from '@nestjs/config';
+import type { SeedMode } from '@/modules/database/sqlite-seeder';
 
 /**
  * 应用配置
@@ -14,10 +15,18 @@ export default registerAs('app', () => ({
 /**
  * 数据库配置
  * DB_TYPE=sqlite 时基于 node:sqlite 本地模拟：DB_STORAGE 指定库文件（默认 data/apijson.db，支持 :memory:），
- * DB_SQLITE_SEED=false 可关闭启动时自动建业务表与演示数据
+ * DB_SQLITE_SEED 控制种子策略：不传/true=always（重灌 access/request），auto=两表为空才灌，
+ * never=只建表，false=完全不建表不灌数据
  */
 export const databaseConfig = registerAs('database', () => {
   const type = process.env.DB_TYPE || 'sqlite';
+  const seedEnv = process.env.DB_SQLITE_SEED;
+  const seed: SeedMode | false =
+    seedEnv === 'auto' || seedEnv === 'never'
+      ? seedEnv
+      : seedEnv === 'false'
+        ? false
+        : 'always';
   return {
     type,
     host: process.env.DB_HOST || 'localhost',
@@ -26,7 +35,7 @@ export const databaseConfig = registerAs('database', () => {
     password: process.env.DB_PASSWORD || '',
     database: process.env.DB_DATABASE || (type === 'sqlite' ? 'data/apijson.db' : 'apijson'),
     storage: process.env.DB_STORAGE || undefined,
-    seed: process.env.DB_SQLITE_SEED !== 'false',
+    seed,
     synchronize: process.env.DB_SYNCHRONIZE === 'true',
     logging: process.env.DB_LOGGING === 'true',
     ssl: process.env.DB_SSL === 'true',

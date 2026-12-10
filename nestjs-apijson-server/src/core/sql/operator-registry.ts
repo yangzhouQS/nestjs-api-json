@@ -20,6 +20,8 @@
  */
 
 import { errConditionError, errIllegalArgument } from '../protocol/error-codes';
+import { castTypeForDialect } from './cast-types';
+import { isSafeRawFragment } from './expression-policy';
 
 export type SqlParam = any;
 
@@ -65,6 +67,8 @@ export interface BuildContext {
   castMap?: Record<string, string>;
   /** @null 允许 NULL 的列 */
   nullColumns?: Set<string>;
+  /** 数据库方言（sqlite/mysql），@cast 拼接时做类型映射 */
+  databaseType?: string;
   /** 子查询 SQL 构建回调（避免循环依赖，由 builder 注入） */
   buildSubquery?: (spec: SubquerySpec) => { sql: string; params: SqlParam[] };
 }
@@ -204,7 +208,7 @@ export function buildColumnRef(column: string, ctx: BuildContext): string {
 
 function castParamPlaceholder(column: string, ctx: BuildContext): string {
   const type = ctx.castMap?.[column];
-  return type ? `CAST(? AS ${type})` : '?';
+  return type ? `CAST(? AS ${castTypeForDialect(type, ctx.databaseType)})` : '?';
 }
 
 /** 单条件 SQL 生成入口 */
@@ -215,7 +219,7 @@ export function buildConditionSQL(spec: ConditionSpec, ctx: BuildContext): { sql
 
   const wrapRaw = (fragment: string): string => {
     if (rawAllowed && typeof spec.value === 'string') {
-      if (!isSafeExpression(spec.value)) {
+      if (!isSafeRawFragment(spec.value)) {
         throw errIllegalArgument(`@raw 片段不合法：${spec.value}`);
       }
       return `${col} ${fragment ? fragment + ' ' : ''}${spec.value}`;
@@ -250,7 +254,7 @@ export function buildConditionSQL(spec: ConditionSpec, ctx: BuildContext): { sql
     case 'exists': {
       const paths = Array.isArray(spec.value) ? spec.value.map(String) : [String(spec.value ?? '')];
       const placeholders = paths.map((p) => {
-        params.push(p.startsWith('$') ? p : `$.${p}`);
+        params.push(toMysqlJsonPath(p));
         return '?';
       });
       return {
@@ -333,6 +337,25 @@ function normalizeBetweenValue(value: any): [any, any] {
 }
 
 /**
+ * 生成 MySQL 与 SQLite 都合法的 JSON 路径：
+ * - 数字键段按数组下标书写（$.0 -> $[0]，MySQL 不接受 $.0）
+ * - 名字键段加双引号（$."name"），避免连字符、空格、保留字导致路径非法
+ */
+export function toMysqlJsonPath(rawPath: string): string {
+  const text = String(rawPath ?? '').trim();
+  if (text.startsWith('$')) {
+    return text.replace(/\.\d+(?=$|[.\[])/g, (match) => `[${match.slice(1)}]`);
+  }
+  const segments = text.split('.').map((segment) => segment.trim()).filter((segment) => segment.length > 0);
+  if (segments.length === 0) {
+    return '$';
+  }
+  return `$${segments
+    .map((segment) => (/^\d+$/.test(segment) ? `[${segment}]` : `."${segment.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`))
+    .join('')}`;
+}
+
+/**
  * {} 范围运算符：
  * - 纯值数组 -> IN(...)
  * - 比较字符串（">=100"）按比较处理，支持 & | ! 逻辑前缀
@@ -346,6 +369,10 @@ function buildRangeSQL(spec: ConditionSpec, col: string, params: SqlParam[], _ct
   );
 
   if (isPure) {
+    // 空集合：MySQL 不接受 IN ()，统一降级为恒假（取反时恒真）表达式
+    if (items.length === 0) {
+      return { sql: negateAll ? '1 = 1' : '1 = 0', params };
+    }
     const placeholders = items.map((v) => {
       params.push(v);
       return '?';

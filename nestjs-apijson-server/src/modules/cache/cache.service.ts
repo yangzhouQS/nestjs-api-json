@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CacheConfig } from '@/interfaces/apijson-request.interface';
 
@@ -6,10 +6,14 @@ import { CacheConfig } from '@/interfaces/apijson-request.interface';
  * 缓存服务
  */
 @Injectable()
-export class CacheService {
+export class CacheService implements OnModuleDestroy {
   private readonly logger = new Logger(CacheService.name);
   private readonly cache = new Map<string, { value: any; expiry: number }>();
   private readonly config: CacheConfig;
+  private cleanupTimer: ReturnType<typeof setInterval> | undefined;
+  /** 命中/未命中计数（cache.stats 管理通道读取） */
+  private hits = 0;
+  private misses = 0;
 
   constructor(private readonly configService: ConfigService) {
     this.config = this.configService.get<CacheConfig>('cache')
@@ -26,15 +30,18 @@ export class CacheService {
     const item = this.cache.get(prefixedKey);
 
     if (!item) {
+      this.misses++;
       return null;
     }
 
     // 检查是否过期
     if (Date.now() > item.expiry) {
       this.cache.delete(prefixedKey);
+      this.misses++;
       return null;
     }
 
+    this.hits++;
     this.logger.debug(`缓存命中: ${prefixedKey}`);
     return item.value;
   }
@@ -178,6 +185,8 @@ export class CacheService {
       expiredCount,
       totalSize,
       hitRate: this.getHitRate(),
+      hits: this.hits,
+      misses: this.misses,
     };
   }
 
@@ -295,11 +304,21 @@ export class CacheService {
   }
 
   /**
+   * 模块销毁时清除清理任务的定时器
+   */
+  onModuleDestroy(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+      this.cleanupTimer = undefined;
+    }
+  }
+
+  /**
    * 启动清理任务
    */
   private startCleanupTask(): void {
     // 每分钟清理一次过期缓存
-    setInterval(async () => {
+    this.cleanupTimer = setInterval(async () => {
       await this.clearExpired();
     }, 60000);
   }

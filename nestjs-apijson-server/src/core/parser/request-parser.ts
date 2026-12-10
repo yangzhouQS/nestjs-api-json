@@ -13,6 +13,7 @@ import { errIllegalArgument, errOutOfRange, errConditionError } from '../protoco
 import { GlobalKeys, inheritGlobalKeys, isValidRole } from '../protocol/global-keys';
 import { parseConditionKey, parseSubqueryValue } from '../sql/operator-registry';
 import { parseColumnString, parseOrderString, parseGroupString, parseHavingString } from '../sql/column-parser';
+import { validateCastType } from '../sql/cast-types';
 import { parseJoinString } from '../sql/join-translator';
 import { parseCombineExpression } from '../sql/combine-parser';
 import { TableSpec, ParsedRequest, createEmptyTableSpec } from './table-spec';
@@ -219,7 +220,11 @@ function applyDirectives(spec: TableSpec, config: Record<string, any>, _method: 
 
   const cast = config['@cast'];
   if (cast !== null && typeof cast === 'object' && !Array.isArray(cast)) {
-    spec.castMap = { ...cast };
+    const canonical: Record<string, string> = {};
+    for (const [column, type] of Object.entries(cast)) {
+      canonical[column] = validateCastType(String(type));
+    }
+    spec.castMap = canonical;
   }
 
   for (const nullKey of ['@null', 'nullColumns']) {

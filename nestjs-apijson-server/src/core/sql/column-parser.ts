@@ -6,6 +6,7 @@
 
 import { errIllegalArgument } from '../protocol/error-codes';
 import { isSafeExpression } from './operator-registry';
+import { enforceExpressionPolicy } from './expression-policy';
 
 export interface ColumnItem {
   /** 表达式（列名/函数/引用列，已校验安全） */
@@ -15,10 +16,7 @@ export interface ColumnItem {
   raw: string;
 }
 
-const WINDOW_RE = /^[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)\s+OVER\s*\([^()]*\)$/i;
-const FUNC_RE = /^[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)$/;
-const QUALIFIED_COL_RE = /^[A-Za-z_][A-Za-z0-9_]*[.][A-Za-z_*][A-Za-z0-9_]*$/;
-const PLAIN_COL_RE = /^[A-Za-z_*][A-Za-z0-9_]*$/;
+const ALIAS_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export function validateColumnExpression(expr: string): string {
   const trimmed = expr.trim();
@@ -28,16 +26,10 @@ export function validateColumnExpression(expr: string): string {
   if (trimmed === '*') {
     return trimmed;
   }
-  if (PLAIN_COL_RE.test(trimmed) || QUALIFIED_COL_RE.test(trimmed) || FUNC_RE.test(trimmed) || WINDOW_RE.test(trimmed)) {
-    if (!isSafeExpression(trimmed)) {
-      throw errIllegalArgument(`@column 表达式不合法：${trimmed}`);
-    }
-    return trimmed;
-  }
-  // DISTINCT 前缀、含空格的函数参数等：走严格白名单再校验
   if (!isSafeExpression(trimmed)) {
     throw errIllegalArgument(`@column 表达式不合法：${trimmed}`);
   }
+  enforceExpressionPolicy(trimmed, '@column');
   return trimmed;
 }
 
@@ -58,7 +50,7 @@ export function parseColumnString(columnValue: string | string[] | undefined): C
     if (aliasIdx > 0) {
       const expression = validateColumnExpression(item.slice(0, aliasIdx));
       const alias = item.slice(aliasIdx + 1).trim();
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias)) {
+      if (!ALIAS_RE.test(alias)) {
         throw errIllegalArgument(`@column 别名不合法：${alias}`);
       }
       return { expression, alias, raw: item };
@@ -167,6 +159,7 @@ export function parseHavingString(havingValue: any): HavingExpression[] {
         if (!isSafeExpression(expr)) {
           throw errIllegalArgument(`@having 表达式不合法：${expr}`);
         }
+        enforceExpressionPolicy(expr, '@having');
         expressions.push({ expression: expr });
       }
     }
@@ -178,6 +171,7 @@ export function parseHavingString(havingValue: any): HavingExpression[] {
         if (!isSafeExpression(part.trim())) {
           throw errIllegalArgument(`@having 表达式不合法：${part}`);
         }
+        enforceExpressionPolicy(part.trim(), '@having');
         expressions.push({ expression: part.trim() });
       }
     }

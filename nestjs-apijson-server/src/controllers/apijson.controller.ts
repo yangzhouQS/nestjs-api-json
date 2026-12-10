@@ -5,14 +5,16 @@
  * - 响应为官方格式：表结果置顶层 + code/msg
  */
 
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ApiTags } from '@nestjs/swagger';
-import type { Request as ExpressRequest } from 'express';
+import { randomBytes } from 'node:crypto';
+import type { Request as ExpressRequest, Response as ExpressResponse } from 'express';
 import { resolveEndpointMethod } from '@/core/protocol/request-method';
 import { OfficialAuthGuard } from '@/modules/auth/official-auth.guard';
 import { Visitor } from '@/modules/auth/visitor-context';
 import { APIJSONService } from '@/modules/apijson/apijson.service';
+import { runWithRequestId } from '@/common/logging/request-context';
 
 @ApiTags('APIJSON')
 @Controller()
@@ -25,13 +27,21 @@ export class APIJSONController {
 
   @Post('get')
   @HttpCode(HttpStatus.OK)
-  async postGet(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'get', req);
+  async postGet(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'get', req, res);
   }
 
   @Get('get')
   @HttpCode(HttpStatus.OK)
-  async getGet(@Query() query: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
+  async getGet(
+    @Query() query: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
     const { table, id, column, where } = query ?? {};
     if (!table) {
       return { code: 400, msg: 'GET 查询参数缺少 table' };
@@ -49,18 +59,26 @@ export class APIJSONController {
         tableQuery[k] = this.coerceQueryValue(v);
       }
     }
-    return this.handle({ [table]: tableQuery }, 'get', req);
+    return this.handle({ [table]: tableQuery }, 'get', req, res);
   }
 
   @Post('gets')
   @HttpCode(HttpStatus.OK)
-  async postGets(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'gets', req);
+  async postGets(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'gets', req, res);
   }
 
   @Get('gets')
   @HttpCode(HttpStatus.OK)
-  async getGets(@Query() query: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
+  async getGets(
+    @Query() query: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
     const { table, count, page, order, where } = query ?? {};
     if (!table) {
       return { code: 400, msg: 'GET 查询参数缺少 table' };
@@ -81,56 +99,85 @@ export class APIJSONController {
         tableQuery[k] = this.coerceQueryValue(v);
       }
     }
-    return this.handle({ [`${table}[]`]: tableQuery }, 'gets', req);
+    return this.handle({ [`${table}[]`]: tableQuery }, 'gets', req, res);
   }
 
   @Post('head')
   @HttpCode(HttpStatus.OK)
-  async postHead(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'head', req);
+  async postHead(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'head', req, res);
   }
 
   @Post('heads')
   @HttpCode(HttpStatus.OK)
-  async postHeads(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'heads', req);
+  async postHeads(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'heads', req, res);
   }
 
   @Post('post')
   @HttpCode(HttpStatus.OK)
-  async postPost(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'post', req);
+  async postPost(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'post', req, res);
   }
 
   @Post('put')
   @HttpCode(HttpStatus.OK)
-  async postPut(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'put', req);
+  async postPut(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'put', req, res);
   }
 
   @Post('delete')
   @HttpCode(HttpStatus.OK)
-  async postDelete(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'delete', req);
+  async postDelete(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'delete', req, res);
   }
 
   @Post('crud')
   @HttpCode(HttpStatus.OK)
-  async postCrud(@Body() request: Record<string, any>, @Req() req: ExpressRequest): Promise<Record<string, any>> {
-    return this.handle(request, 'crud', req);
+  async postCrud(
+    @Body() request: Record<string, any>,
+    @Req() req: ExpressRequest,
+    @Res({ passthrough: true }) res: ExpressResponse,
+  ): Promise<Record<string, any>> {
+    return this.handle(request, 'crud', req, res);
   }
 
   private async handle(
     request: Record<string, any>,
     pathName: string,
     req?: ExpressRequest,
+    res?: ExpressResponse,
   ): Promise<Record<string, any>> {
     if (!request || typeof request !== 'object' || Array.isArray(request)) {
       return { code: 400, msg: '请求体必须是 JSON 对象' };
     }
     const method = resolveEndpointMethod(pathName, request);
     const visitor = this.resolveVisitor(req);
-    return this.apijsonService.handle(request, method, visitor);
+    const requestId = randomBytes(8).toString('hex');
+    if (res) {
+      res.setHeader('X-Apijson-Request-Id', requestId);
+    }
+    return runWithRequestId(requestId, () => this.apijsonService.handle(request, method, visitor));
   }
 
   private resolveVisitor(req?: ExpressRequest): Visitor {

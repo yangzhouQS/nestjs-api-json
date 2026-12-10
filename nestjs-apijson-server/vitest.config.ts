@@ -9,7 +9,8 @@ export default defineConfig({
     globals: true,
     environment: 'node',
     include: ['src/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}'],
-    exclude: ['node_modules', 'dist', '.idea', '.git', '.cache', 'coverage'],
+    // MySQL 集成测试需要真实数据库，改由 npm run test:mysql 显式运行
+    exclude: ['node_modules', 'dist', '.idea', '.git', '.cache', 'coverage', 'src/test/mysql/**'],
     testTimeout: 10000,
     hookTimeout: 10000,
     coverage: {

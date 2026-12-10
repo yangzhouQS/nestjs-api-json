@@ -15,6 +15,7 @@ import {
   SqlParam,
   SubquerySpec,
 } from './operator-registry';
+import { castTypeForDialect } from './cast-types';
 import { buildCombineSQL } from './combine-parser';
 import { translateJoins } from './join-translator';
 
@@ -51,7 +52,11 @@ function buildWhere(spec: TableSpec, ctx: BuildContext, extraParams: SqlParam[])
     const combined = buildCombineSQL(spec.combineNode, conditionSQLMap);
     const referenced = collectNodeKeys(spec.combineNode);
     const restEntries = entries.filter((e) => !referenced.has(e.rawKey));
-    where = [combined.sql, ...restEntries.map((e) => e.sql)].filter((s) => s !== '').join(' AND ');
+    // 组合表达式后面还要 AND 其他条件时必须整体加括号：
+    // 组合内含 OR，不加括号时 AND 优先级更高，会让 OR 的一侧绕过后面的条件（含行级权限与假删标记）
+    const needsGrouping = restEntries.length > 0 || spec.forcedWheres.length > 0;
+    const combinedSql = combined.sql && needsGrouping ? `(${combined.sql})` : combined.sql;
+    where = [combinedSql, ...restEntries.map((e) => e.sql)].filter((s) => s !== '').join(' AND ');
     // 参数顺序必须与 SQL 片段出现顺序一致：组合表达式先、组合外条件后
     for (const key of combined.usedOrder) {
       const entry = entryByKey.get(key);
@@ -69,9 +74,16 @@ function buildWhere(spec: TableSpec, ctx: BuildContext, extraParams: SqlParam[])
     }
   }
 
-  for (const forced of spec.forcedWheres) {
-    where = where ? `${where} AND ${forced.sql}` : forced.sql;
-    extraParams.push(...forced.params);
+  if (spec.forcedWheres.length > 0) {
+    // 强制过滤（行级权限、假删标记）整体 AND 在用户条件之上，用户条件必须先加括号
+    const userWhere = where ? `(${where})` : '';
+    const forcedSql = spec.forcedWheres
+      .map((forced) => {
+        extraParams.push(...forced.params);
+        return forced.sql;
+      })
+      .join(' AND ');
+    where = userWhere ? `${userWhere} AND ${forcedSql}` : forcedSql;
   }
   return where;
 }
@@ -99,6 +111,36 @@ function buildColumnList(spec: TableSpec): string {
     .join(', ');
 }
 
+/** 去掉简单列引用上的表名限定：`User`.`id`、User.id -> id；其他表达式原样返回 */
+export function stripTableQualifier(expression: string): string {
+  const simpleQualified = /^\s*(?:`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*\.\s*(`[^`]+`|[A-Za-z_][A-Za-z0-9_$]*)\s*$/;
+  const match = simpleQualified.exec(expression);
+  if (!match) {
+    return expression;
+  }
+  const column = match[1];
+  return column.startsWith('`') ? column.replace(/^`|`$/g, '') : column;
+}
+
+/**
+ * UNION 模拟用的查询列：每一列都显式起别名。
+ * 两个方言对 `SELECT User.id` 的结果列命名不同（SQLite 记作 User.id，MySQL 记作 id），
+ * 显式别名后结果列名与全局 ORDER BY 的写法在两边一致。
+ */
+function buildUnionColumnList(spec: TableSpec): string {
+  return spec.columns
+    .map((col) => {
+      if (col.expression === '*') {
+        return `${Q}${spec.name}${Q}.*`;
+      }
+      if (col.alias) {
+        return `${col.expression} AS ${Q}${col.alias}${Q}`;
+      }
+      return `${col.expression} AS ${Q}${stripTableQualifier(col.expression).replace(/`/g, '')}${Q}`;
+    })
+    .join(', ');
+}
+
 function buildJoinParts(spec: TableSpec): { joinSQL: string; unionJoins: ReturnType<typeof translateJoins>['unionJoins'] } {
   if (spec.joins.length === 0) {
     return { joinSQL: '', unionJoins: [] };
@@ -112,6 +154,8 @@ export interface BuildOptions {
   buildSubquery?: (sub: SubquerySpec) => { sql: string; params: SqlParam[] };
   /** COUNT 查询标记 */
   isCount?: boolean;
+  /** 数据库方言（sqlite/mysql），@cast 拼接时做类型映射 */
+  databaseType?: string;
 }
 
 export function buildTableSQL(spec: TableSpec, options: BuildOptions = {}): BuiltSQL {
@@ -121,6 +165,7 @@ export function buildTableSQL(spec: TableSpec, options: BuildOptions = {}): Buil
     rawKeys: spec.rawKeys,
     castMap: spec.castMap,
     nullColumns: spec.nullColumns,
+    databaseType: options.databaseType,
     buildSubquery: options.buildSubquery,
   };
 
@@ -128,9 +173,9 @@ export function buildTableSQL(spec: TableSpec, options: BuildOptions = {}): Buil
     case RequestMethod.POST:
       return buildInsert(spec);
     case RequestMethod.PUT:
-      return buildUpdate(spec);
+      return buildUpdate(spec, options.databaseType);
     case RequestMethod.DELETE:
-      return buildDelete(spec);
+      return buildDelete(spec, options.databaseType);
     case RequestMethod.HEAD:
     case RequestMethod.HEADS:
       return buildSelectOrCount(spec, ctx, true);
@@ -175,9 +220,9 @@ function buildSelectOrCount(spec: TableSpec, ctx: BuildContext, forceCount: bool
 
   const sql = `SELECT ${segments.filter((s) => s !== '').join(' ')}`;
 
-  // COUNT + GROUP BY：包一层子查询统计分组数（内层恢复 SELECT * 投影，保留 WHERE/GROUP/HAVING）
+  // COUNT + GROUP BY：包一层子查询统计分组数（内层沿用与列表查询相同的投影，保证 HAVING 能引用列别名）
   const finalSQL = isCount && spec.group.length > 0
-    ? `SELECT COUNT(*) AS ${Q}total${Q} FROM (${segments.map((s) => (s === selectClause ? 'SELECT *' : s)).filter((s) => s !== '').join(' ')}) AS ${Q}grouped${Q}`
+    ? `SELECT COUNT(*) AS ${Q}total${Q} FROM (${segments.map((s) => (s === selectClause ? `SELECT ${buildColumnList(spec)}` : s)).filter((s) => s !== '').join(' ')}) AS ${Q}grouped${Q}`
     : sql;
 
   if (unionJoins.length > 0) {
@@ -187,24 +232,36 @@ function buildSelectOrCount(spec: TableSpec, ctx: BuildContext, forceCount: bool
     const mainField = unionJoin.mainField;
     const joinRef = `${Q}${unionJoin.table}${Q}.${Q}${unionJoin.field}${Q}`;
     const mainRef = `${Q}${spec.name}${Q}.${Q}${mainField}${Q}`;
+    const unionSelectClause = `SELECT ${isCount ? selectClause : buildUnionColumnList(spec)}`;
     const leftSegments = [
-      selectClause,
+      unionSelectClause,
       fromClause,
       `LEFT JOIN ${Q}${unionJoin.table}${Q} ON ${joinRef} = ${mainRef}`,
       where ? `WHERE ${where}` : '',
     ];
-    const leftPart = `SELECT ${leftSegments.filter((s) => s !== '').join(' ')}`;
+    const leftPart = leftSegments.filter((s) => s !== '').join(' ');
     const rightWhere = where
       ? `(${where}) AND ${Q}${spec.name}${Q}.${Q}${mainField}${Q} IS NULL`
       : `${Q}${spec.name}${Q}.${Q}${mainField}${Q} IS NULL`;
     const rightSegments = [
-      selectClause,
+      unionSelectClause,
       fromClause,
       `RIGHT JOIN ${Q}${unionJoin.table}${Q} ON ${joinRef} = ${mainRef}`,
       `WHERE ${rightWhere}`,
     ];
-    const rightSQL = `SELECT ${rightSegments.filter((s) => s !== '').join(' ')}`;
-    const compoundTail = !isCount ? [orderClause, limitClause].filter((s) => s !== '').join(' ') : '';
+    const rightSQL = rightSegments.filter((s) => s !== '').join(' ');
+    // UNION 的全局 ORDER BY 只能引用输出列名，不能带表名限定（MySQL 限制）：
+    // 优先使用该列在查询列里的别名，否则去掉表名限定
+    const unionOrderClause =
+      spec.order.length > 0
+        ? `ORDER BY ${spec.order
+            .map((order) => {
+              const aliased = spec.columns.find((column) => column.expression === order.expression && column.alias)
+              return `${aliased ? aliased.alias : stripTableQualifier(order.expression)} ${order.direction}`
+            })
+            .join(', ')}`
+        : '';
+    const compoundTail = !isCount ? [unionOrderClause, limitClause].filter((s) => s !== '').join(' ') : '';
     const sql2 = [leftPart, 'UNION ALL', rightSQL, compoundTail].filter((s) => s !== '').join(' ');
     return { sql: sql2, params: [...params, ...params] };
   }
@@ -262,7 +319,7 @@ function buildInsert(spec: TableSpec): BuiltSQL {
   return { sql, params };
 }
 
-function buildUpdate(spec: TableSpec): BuiltSQL {
+function buildUpdate(spec: TableSpec, databaseType?: string): BuiltSQL {
   const data = (Array.isArray(spec.data) ? spec.data[0] : spec.data) as Record<string, any> | undefined;
   const setKeys = data ? Object.keys(data).filter((k) => !k.startsWith('@')) : [];
   if (setKeys.length === 0 && spec.nullColumns.size === 0) {
@@ -277,7 +334,7 @@ function buildUpdate(spec: TableSpec): BuiltSQL {
     }
     const cast = spec.castMap[key];
     params.push(data![key]);
-    setParts.push(`${Q}${key}${Q} = ${cast ? `CAST(? AS ${cast})` : '?'}`);
+    setParts.push(`${Q}${key}${Q} = ${cast ? `CAST(? AS ${castTypeForDialect(cast, databaseType)})` : '?'}`);
   }
   for (const nullCol of spec.nullColumns) {
     if (!setKeys.includes(nullCol)) {
@@ -290,6 +347,7 @@ function buildUpdate(spec: TableSpec): BuiltSQL {
     rawKeys: spec.rawKeys,
     castMap: spec.castMap,
     nullColumns: spec.nullColumns,
+    databaseType,
   };
   const where = buildWhere(spec, ctx, params);
   if (!where) {
@@ -300,8 +358,8 @@ function buildUpdate(spec: TableSpec): BuiltSQL {
   return { sql, params };
 }
 
-function buildDelete(spec: TableSpec): BuiltSQL {
-  const ctx: BuildContext = { quote: Q, rawKeys: spec.rawKeys, castMap: spec.castMap, nullColumns: spec.nullColumns };
+function buildDelete(spec: TableSpec, databaseType?: string): BuiltSQL {
+  const ctx: BuildContext = { quote: Q, rawKeys: spec.rawKeys, castMap: spec.castMap, nullColumns: spec.nullColumns, databaseType };
   const params: SqlParam[] = [];
   const where = buildWhere(spec, ctx, params);
   if (!where) {

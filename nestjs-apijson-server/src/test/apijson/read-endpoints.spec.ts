@@ -183,6 +183,12 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
       expect(res.body.total).toBe(0);
     });
 
+    it('id!{} 空数组取反后命中全部（空集合不能生成 IN ()）', async () => {
+      const res = await ctx.post('/gets', { '[]': { User: { 'id!{}': [] } } }, LOGIN_2);
+      expect(res.body.code).toBe(200);
+      expect(res.body.total).toBe(8);
+    });
+
     it('id{} 比较串 + | 逻辑', async () => {
       const res = await ctx.post('/gets', { '[]': { User: { 'id{}': ['>=7', '|<=1'] } } }, LOGIN_2);
       expect(res.body['[]'].map((i: any) => i.User.id).sort()).toEqual([1, 7, 8]);
@@ -277,6 +283,25 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
       const res = await ctx.post('/gets', { '[]': { User: { 'sex': 1, 'name$': 'T', 'id<': 5, '@combine': 'name$ & id<' } } }, LOGIN_2);
       expect(res.body['[]'].map((i: any) => i.User.id)).toEqual([1, 3]);
     });
+
+    it('OR 组合与组合外条件叠加时，组合整体加括号', async () => {
+      const res = await ctx.post('/gets', { '[]': { User: { 'sex': 1, 'name$': 'T', 'id<': 5, '@combine': 'name$ | id<' } } }, LOGIN_2);
+      expect(res.body['[]'].map((i: any) => i.User.id)).toEqual([1, 2, 3]);
+    });
+
+    it('OR 组合不能绕过假删过滤', async () => {
+      const plain = await ctx.post('/gets', { '[]': { Report: { 'id>': 0 } } }, LOGIN_2);
+      const combined = await ctx.post('/gets', { '[]': { Report: { 'id>': 0, 'id<': 999, '@combine': 'id> | id<' } } }, LOGIN_2);
+      expect(combined.body.code).toBe(200);
+      expect(combined.body.total).toBe(plain.body.total);
+    });
+
+    it('OR 组合不能绕过负责人行级过滤', async () => {
+      const res = await ctx.post('/gets', { '[]': { Moment: { '@role': 'OWNER', 'id>': 0, 'id<': 999, '@combine': 'id> | id<' } } }, OWNER_1);
+      expect(res.body.code).toBe(200);
+      expect(res.body.total).toBe(4);
+      expect(res.body['[]'].every((item: any) => item.Moment.userId === 1)).toBe(true);
+    });
   });
 
   describe('@group / @having 聚合', () => {
@@ -284,6 +309,18 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
       const res = await ctx.post('/gets', {
         '[]': { Moment: { '@column': 'userId,count(id):total', '@group': 'userId', '@having': 'count(id) > 2', '@order': 'userId+' } },
       }, LOGIN_2);
+      expect(res.body['[]']).toEqual([
+        { Moment: { userId: 1, total: 4 } },
+        { Moment: { userId: 2, total: 4 } },
+      ]);
+      expect(res.body.total).toBe(2);
+    });
+
+    it('@having 引用列别名时分组的 total 仍然正确', async () => {
+      const res = await ctx.post('/gets', {
+        '[]': { Moment: { '@column': 'userId,count(id):total', '@group': 'userId', '@having': 'total > 2', '@order': 'userId+' } },
+      }, LOGIN_2);
+      expect(res.body.code).toBe(200);
       expect(res.body['[]']).toEqual([
         { Moment: { userId: 1, total: 4 } },
         { Moment: { userId: 2, total: 4 } },
@@ -346,17 +383,21 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
           },
         },
       }, LOGIN_2);
-      expect(res.body['[]']).toEqual([
-        { User: { id: 1, name: 'Tommy', comment: '一起学习' } },
-        { User: { id: 1, name: 'Tommy', comment: '同贺' } },
-        { User: { id: 2, name: 'Lemon', comment: '天气是很好' } },
+      // 未指定 @order 时各数据库返回的行顺序不同，这里只断言结果集合（按用户 id 与评论内容排序后比较）
+      const rows = (res.body['[]'] as any[]).map((item) => item.User as { id: number; comment: string });
+      const byCodePoint = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+      rows.sort((left, right) => left.id - right.id || byCodePoint(left.comment, right.comment));
+      expect(rows).toEqual([
+        { id: 1, name: 'Tommy', comment: '一起学习' },
+        { id: 1, name: 'Tommy', comment: '同贺' },
+        { id: 2, name: 'Lemon', comment: '天气是很好' },
       ]);
     });
 
     it('LEFT JOIN </Login/id/userId@ 无匹配行为 NULL', async () => {
       const res = await ctx.post('/get', {
         User: { id: 4, '@join': '</Login/id/userId@', '@column': 'User.id,Login.userId:loginUserId' },
-      });
+      }, OWNER_1);
       expect(res.body.User).toEqual({ id: 4, loginUserId: null });
     });
 
@@ -376,7 +417,7 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
     it('FULL JOIN |/Login/id/userId@ UNION 模拟', async () => {
       const res = await ctx.post('/gets', {
         '[]': { User: { '@join': '|/Login/id/userId@', '@column': 'User.id,Login.userId:loginUserId', '@order': 'User.id+' } },
-      }, LOGIN_2);
+      }, OWNER_1);
       expect(res.body.code).toBe(200);
       expect(res.body['[]'].length).toBeGreaterThanOrEqual(8);
     });
@@ -438,13 +479,13 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
       expect(res.body.User.id).toBe(1);
     });
 
-    it('@raw 内联安全片段', async () => {
-      const res = await ctx.post('/get', { User: { '@raw': 'id', id: '1' } });
+    it('@raw 内联安全片段（OWNER）', async () => {
+      const res = await ctx.post('/get', { User: { '@raw': 'id', id: '1' } }, OWNER_1);
       expect(res.body.User.id).toBe(1);
     });
 
-    it('@raw 非法片段返回 406', async () => {
-      const res = await ctx.post('/get', { User: { '@raw': 'id', id: '1; DROP TABLE User' } });
+    it('@raw 非法片段返回 406（OWNER）', async () => {
+      const res = await ctx.post('/get', { User: { '@raw': 'id', id: '1; DROP TABLE User' } }, OWNER_1);
       expect(res.body.code).toBe(406);
     });
   });
@@ -472,10 +513,10 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
       expect(res.body.User.id).toBe(1);
     });
 
-    it('查询不存在表返回 500 错误格式', async () => {
+    it('查询不存在表被拒绝（fail-closed，游客 407）', async () => {
       const res = await ctx.post('/get', { Ghost: { id: 1 } });
-      expect(res.body.code).toBe(500);
-      expect(res.body.msg).toBeTruthy();
+      expect(res.body.code).toBe(407);
+      expect(res.body.msg).toContain('未配置访问权限');
     });
   });
 

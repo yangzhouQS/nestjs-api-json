@@ -4,10 +4,13 @@
  * - 业务表：User / Privacy / Moment / Comment / Login / Verify / Report（含假删列）
  * - 系统表：access（权限矩阵）/ request（写预校验结构）/ document / function / column / table
  * - 演示数据：用户、动态、评论、登录记录、隐私、举报
- * 幂等：表不存在则建，业务表为空才灌数据；access/request 始终以种子为准（DELETE 后重灌）
+ * 模式：always（默认，access/request 清空重灌）/ auto（两表为空才灌）/ never（只执行 DDL）
  */
 
 import { DatabaseSync } from 'node:sqlite';
+
+/** 种子模式：always=每次重灌 access/request（现状）；auto=两表为空才灌；never=只建表 */
+export type SeedMode = 'always' | 'auto' | 'never';
 
 // 注意：必须是合法 JSON（双引号），MetadataService 会按 JSON.parse 解析
 const ROLE_ALL = '["UNKNOWN","LOGIN","CONTACT","CIRCLE","OWNER","ADMIN"]';
@@ -142,7 +145,8 @@ interface AccessSeedRow {
   fakeDelete?: string;
 }
 
-const ACCESS_ROWS: AccessSeedRow[] = [
+/** access 表默认权限数据（角色列为合法 JSON 字符串），供种子器与管理通道共用 */
+export const ACCESS_ROWS: AccessSeedRow[] = [
   { name: 'User', read: ROLE_ALL, list: ROLE_LOGIN_PLUS, write: ROLE_OWNER_ADMIN },
   { name: 'Privacy', read: ROLE_OWNER_ADMIN, list: ROLE_OWNER_ADMIN, write: ROLE_OWNER_ADMIN },
   { name: 'Moment', read: ROLE_ALL, list: ROLE_LOGIN_PLUS, write: ROLE_LOGIN_PLUS },
@@ -158,7 +162,8 @@ const ACCESS_ROWS: AccessSeedRow[] = [
   { name: 'table', read: ROLE_LOGIN_PLUS, list: ROLE_LOGIN_PLUS, write: ROLE_ADMIN },
 ];
 
-const REQUEST_ROWS: Array<{ table: string; structure: Record<string, any> }> = [
+/** request 表默认写校验结构数据，供种子器与管理通道共用 */
+export const REQUEST_ROWS: Array<{ table: string; structure: Record<string, any> }> = [
   {
     table: 'User',
     structure: {
@@ -283,7 +288,7 @@ const REPORT_ROWS: Array<[number, number, number, string, string, string, number
   [3, 5, 6, '举报原因：侵权', 'http://static.apijson.com/r3.png', '2017-02-20 15:40:00', 1],
 ];
 
-const BUSINESS_TABLES = ['User', 'Privacy', 'Moment', 'Comment', 'Login', 'Verify', 'Report'] as const;
+export const BUSINESS_TABLES = ['User', 'Privacy', 'Moment', 'Comment', 'Login', 'Verify', 'Report'] as const;
 
 function tableRowCount(db: DatabaseSync, table: string): number {
   const row = db.prepare(`SELECT COUNT(*) AS cnt FROM \`${table}\``).get() as any;
@@ -318,7 +323,8 @@ function insertBusinessData(db: DatabaseSync): void {
   insert('INSERT INTO `Report` (`id`, `userId`, `reportUserId`, `reason`, `url`, `date`, `deleted`) VALUES (?, ?, ?, ?, ?, ?, ?)', REPORT_ROWS);
 }
 
-function seedAccessAndRequest(db: DatabaseSync): void {
+/** 清空并重灌 access 与 request 两表（SQLite 专用，重置自增序列） */
+export function seedAccessAndRequest(db: DatabaseSync): void {
   db.exec('DELETE FROM `access`');
   db.exec('DELETE FROM `sqlite_sequence` WHERE name = \'access\'');
   const accessStmt = db.prepare(
@@ -358,14 +364,24 @@ export function resetSqliteBusinessData(db: DatabaseSync): void {
   insertBusinessData(db);
 }
 
-/** 幂等建库：DDL 恒执行；业务表为空才灌数据；access/request 以种子为准重灌 */
-export function seedSqliteDatabase(db: DatabaseSync): void {
+/** 幂等建库：DDL 恒执行；模式见 SeedMode（缺省 always 与历史行为一致） */
+export function seedSqliteDatabase(db: DatabaseSync, mode: SeedMode = 'always'): void {
   for (const statement of SQLITE_SCHEMA_STATEMENTS) {
     db.exec(statement);
+  }
+  if (mode === 'never') {
+    return;
   }
   const hasBusinessData = BUSINESS_TABLES.some((table) => tableRowCount(db, table) > 0);
   if (!hasBusinessData) {
     insertBusinessData(db);
   }
-  seedAccessAndRequest(db);
+  if (mode === 'always') {
+    seedAccessAndRequest(db);
+    return;
+  }
+  // auto：access 与 request 两表均为空时才写入
+  if (tableRowCount(db, 'access') === 0 && tableRowCount(db, 'request') === 0) {
+    seedAccessAndRequest(db);
+  }
 }

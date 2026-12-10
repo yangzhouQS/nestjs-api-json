@@ -2,7 +2,7 @@
  * 权限矩阵与 HTTP 端点单测
  * 覆盖：access 表逐表逐方法权限（407/403）、@role 声明校验、OWNER 行级过滤、
  * 系统表权限收紧、GET 查询参数简写、全部 8 个官方端点、健康检查、
- * 请求体校验错误格式、advanced 辅助端点
+ * 请求体校验错误格式、advanced 路由已移除（404）
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -174,33 +174,29 @@ describe('权限矩阵与 HTTP 端点（SQLite 模拟）', () => {
       expect(res.body.msg).toContain('JSON 对象');
     });
 
-    it('未知表查询错误格式为 { code, msg }', async () => {
+    it('未知表查询被拒绝（fail-closed，游客 407）', async () => {
       const res = await ctx.post('/get', { Ghost: { id: 1 } });
-      expect(res.body.code).toBe(500);
-      expect(typeof res.body.msg).toBe('string');
+      expect(res.body.code).toBe(407);
+      expect(res.body.msg).toContain('未配置访问权限');
     });
   });
 
-  describe('advanced 辅助端点', () => {
-    it('POST /advanced/aggregate 聚合', async () => {
+  describe('advanced 路由已移除', () => {
+    it('POST /advanced/aggregate 返回 404', async () => {
       const res = await request(ctx.app.getHttpServer())
         .post('/advanced/aggregate')
         .send({ tableName: 'Moment', aggregateFunction: 'COUNT', column: 'id' });
-      expect(res.status).toBe(201);
-      expect(res.body.code).toBe(200);
-      expect(res.body.data['COUNT(id)']).toBe(15);
+      expect(res.body.code).toBe(404);
     });
 
-    it('POST /advanced/subquery 子查询', async () => {
+    it('POST /advanced/subquery 返回 404', async () => {
       const res = await request(ctx.app.getHttpServer())
         .post('/advanced/subquery')
         .send({ subqueries: [{ alias: 'u', tableName: 'User', where: { id: 1 } }] });
-      expect(res.status).toBe(201);
-      expect(res.body.code).toBe(200);
-      expect(res.body.data.u).toHaveLength(1);
+      expect(res.body.code).toBe(404);
     });
 
-    it('POST /advanced/transaction 事务', async () => {
+    it('POST /advanced/transaction 返回 404', async () => {
       const res = await request(ctx.app.getHttpServer())
         .post('/advanced/transaction')
         .send({
@@ -208,16 +204,14 @@ describe('权限矩阵与 HTTP 端点（SQLite 模拟）', () => {
             { tableName: 'User', operation: 'INSERT', data: { name: 'AdvancedTx' } },
           ],
         });
-      expect(res.status).toBe(201);
-      expect(res.body.code).toBe(200);
+      expect(res.body.code).toBe(404);
     });
 
-    it('POST /advanced/build-aggregate 仅构建 SQL', async () => {
+    it('POST /advanced/build-aggregate 返回 404', async () => {
       const res = await request(ctx.app.getHttpServer())
         .post('/advanced/build-aggregate')
         .send({ tableName: 'Moment', aggregateFunction: 'SUM', column: 'userId' });
-      expect(res.status).toBe(201);
-      expect(res.body.data.sql).toContain('SUM(`userId`)');
+      expect(res.body.code).toBe(404);
     });
   });
 

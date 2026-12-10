@@ -697,6 +697,34 @@ describe('DatabaseService', () => {
     });
   });
 
+  describe('MySQL 连接池选项', () => {
+    const poolOptionsWith = async (overrides: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const configService = {
+        get: vi.fn((key: string) => (key === 'database' ? { ...mockDatabaseConfig, ...overrides } : undefined)),
+      } as any;
+      const instance = new DatabaseService(configService as any);
+      await instance.onModuleInit();
+      await instance.close();
+      const calls = vi.mocked(mysql.createPool).mock.calls;
+      return calls[calls.length - 1]?.[0] as Record<string, unknown>;
+    };
+
+    it('配置里的 username 优先作为连接用户，未配置时回落到 user，再回落到 root', async () => {
+      expect(await poolOptionsWith({ username: 'app_user', user: 'root' })).toMatchObject({ user: 'app_user' });
+      expect(await poolOptionsWith({ username: undefined, user: 'fallback_user' })).toMatchObject({ user: 'fallback_user' });
+      expect(await poolOptionsWith({ username: undefined, user: undefined })).toMatchObject({ user: 'root' });
+    });
+
+    it('日期时间按库内字符串返回，并显式使用 utf8mb4', async () => {
+      expect(await poolOptionsWith({})).toMatchObject({ dateStrings: true, charset: 'utf8mb4' });
+    });
+
+    it('SSL 开启时使用不校验证书链的连接，关闭时不下发 ssl 选项', async () => {
+      expect(await poolOptionsWith({ ssl: true })).toMatchObject({ ssl: { rejectUnauthorized: false } });
+      expect((await poolOptionsWith({ ssl: false })).ssl).toBeUndefined();
+    });
+  });
+
   describe('onModuleDestroy', () => {
     it('应该在模块销毁时关闭连接', async () => {
       mockPool.end.mockResolvedValue(undefined);

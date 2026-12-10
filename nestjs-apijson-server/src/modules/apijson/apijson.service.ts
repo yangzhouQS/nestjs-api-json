@@ -14,7 +14,7 @@ import { GlobalKeys, extractGlobalKeys } from '@/core/protocol/global-keys';
 import { APIJSONError, ErrorCode } from '@/core/protocol/error-codes';
 import { composeSuccess, appendPageInfo } from '@/core/protocol/response-composer';
 import { parseRequest } from '@/core/parser/request-parser';
-import { TableSpec } from '@/core/parser/table-spec';
+import { TableSpec, createEmptyTableSpec } from '@/core/parser/table-spec';
 import {
   MemoryResultStore,
   resolveReferencePath,
@@ -60,6 +60,7 @@ export class APIJSONService {
     for (const spec of this.iterSpecs(parsed.tables)) {
       this.verifier.verifyAccess(spec, visitor);
       this.verifier.applyOwnerFilter(spec, visitor);
+      this.verifyJoinAccess(spec, visitor);
     }
 
     if (hasWrite) {
@@ -85,6 +86,27 @@ export class APIJSONService {
     }
   }
 
+  /** JOIN 副表执行前逐表鉴权（错误行为与直接请求该表一致，覆盖 APP JOIN 与 SQL JOIN） */
+  private verifyJoinAccess(spec: TableSpec, visitor: Visitor): void {
+    for (const join of spec.joins) {
+      const joinSpec = createEmptyTableSpec({
+        name: join.table,
+        responseKey: join.table,
+        path: `${spec.path}/@join/${join.table}`,
+        method: RequestMethod.GET,
+      });
+      this.verifier.verifyAccess(joinSpec, visitor);
+    }
+  }
+
+  /** 统一 SQL 构建入口：注入子查询构建回调与数据库方言（@cast 映射） */
+  private buildSpecSQL(spec: TableSpec): BuiltSQL {
+    return buildTableSQL(spec, {
+      buildSubquery: this.makeSubqueryBuilder(),
+      databaseType: this.database.getDatabaseType(),
+    });
+  }
+
   private async executeRequest(
     parsed: ReturnType<typeof parseRequest>,
     globals: GlobalKeys,
@@ -106,7 +128,7 @@ export class APIJSONService {
 
     // 拓扑排序（引用依赖）
     const ordered = topologicalSortTables(parsed.tables, (spec) => {
-      const built = buildTableSQL(spec, { buildSubquery: this.makeSubqueryBuilder() });
+      const built = this.buildSpecSQL(spec);
       return built.params;
     });
 
@@ -189,7 +211,7 @@ export class APIJSONService {
     // 假删过滤先于 SQL 构建：注入 forcedWheres 后参与 WHERE 组装
     const fakeDelete = this.verifier.applyFakeDeleteFilter(spec);
 
-    const built = buildTableSQL(spec, { buildSubquery: this.makeSubqueryBuilder() });
+    const built = this.buildSpecSQL(spec);
     let sql = built.sql;
     let params = substituteReferenceParams(built.params, store);
 
@@ -305,7 +327,7 @@ export class APIJSONService {
     // 重置为 COUNT 语义：借由 sql-builder 的 forceCount 路径
     const countSpecTyped = Object.create(countSpec);
     countSpecTyped.method = spec.method === RequestMethod.GETS ? RequestMethod.HEADS : RequestMethod.HEAD;
-    const built = buildTableSQL(countSpecTyped, { buildSubquery: this.makeSubqueryBuilder() });
+    const built = this.buildSpecSQL(countSpecTyped);
     const params = substituteReferenceParams(built.params, store);
     const raw = await queryFn(built.sql, params);
     const rows = this.database.normalizeRows(raw);

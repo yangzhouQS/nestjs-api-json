@@ -1,8 +1,9 @@
 /**
  * 元数据服务：access 权限矩阵 + request 写预校验结构 + 假删配置
  * 对齐官方 SYSTEM_ACCESS_MAP / ACCESS_MAP / ACCESS_FAKE_DELETE_MAP / REQUEST_MAP：
- * - 双来源：代码内置系统表默认 + access 表运行时加载（60s 轮询刷新）
- * - access 表不存在时降级为内置默认（读放开、写收紧），并输出告警
+ * - 唯一来源：access 表运行时加载（60s 轮询刷新），fail-closed
+ * - 角色列为 []、NULL 或非法 JSON 时视为无角色允许（warn 日志）
+ * - access 表不存在或不可访问时清空矩阵并标记不可用，所有请求拒绝（error 日志仅打一次）
  */
 
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
@@ -32,9 +33,7 @@ const METHOD_COLUMNS: Record<string, RequestMethod> = {
   delete: RequestMethod.DELETE,
 };
 
-const DEFAULT_READ_ROLES = ['UNKNOWN', 'LOGIN', 'CONTACT', 'CIRCLE', 'OWNER', 'ADMIN'];
-const DEFAULT_LIST_ROLES = ['LOGIN', 'CONTACT', 'CIRCLE', 'OWNER', 'ADMIN'];
-const DEFAULT_WRITE_ROLES = ['OWNER', 'ADMIN'];
+const ACCESS_UNAVAILABLE_MESSAGE = '权限配置不可用：access 表不存在或不可访问';
 
 @Injectable()
 export class MetadataService implements OnModuleInit {
@@ -42,51 +41,37 @@ export class MetadataService implements OnModuleInit {
   private accessMap = new Map<string, AccessEntry>();
   private requestMap = new Map<string, RequestStructure>();
   private refreshTimer?: NodeJS.Timeout;
-  private dbAvailable = false;
+  private accessUnavailable = false;
+  private accessUnavailableLogged = false;
 
   constructor(private readonly databaseService: DatabaseService) {}
 
   async onModuleInit(): Promise<void> {
-    this.loadBuiltinDefaults();
-    void this.tryLoadFromDatabase();
+    await this.tryLoadFromDatabase();
     this.refreshTimer = setInterval(() => void this.tryLoadFromDatabase(), 60_000);
     this.refreshTimer.unref?.();
-  }
-
-  private loadBuiltinDefaults(): void {
-    const systemTables = ['access', 'request', 'function', 'document', 'column', 'table'];
-    for (const t of systemTables) {
-      this.accessMap.set(t, this.makeEntry(t, DEFAULT_READ_ROLES, DEFAULT_LIST_ROLES, []));
-    }
-  }
-
-  private makeEntry(table: string, read: string[], list: string[], write: string[]): AccessEntry {
-    return {
-      table,
-      roles: {
-        [RequestMethod.GET]: read,
-        [RequestMethod.HEAD]: read,
-        [RequestMethod.GETS]: list,
-        [RequestMethod.HEADS]: list,
-        [RequestMethod.POST]: write,
-        [RequestMethod.PUT]: write,
-        [RequestMethod.DELETE]: write,
-        [RequestMethod.CRUD]: write,
-      },
-    };
   }
 
   /** 手动触发权限/校验结构重载（运行时管理与测试用） */
   async reload(): Promise<void> {
     await this.tryLoadFromDatabase();
   }
+
+  /** access 表是否存在且可访问（fail-closed 判定依据） */
+  isAccessUnavailable(): boolean {
+    return this.accessUnavailable;
+  }
+
+  /** access 表不可用的对外提示文案 */
+  get accessUnavailableMessage(): string {
+    return ACCESS_UNAVAILABLE_MESSAGE;
+  }
+
   private async tryLoadFromDatabase(): Promise<void> {
     try {
       const result = await this.databaseService.query('SELECT * FROM `access`', []);
       const rows = this.databaseService.normalizeRows(result);
-      this.dbAvailable = true;
       const loaded = new Map<string, AccessEntry>();
-      this.loadBuiltinDefaultsInto(loaded);
       for (const row of rows as any[]) {
         const entry: AccessEntry = {
           table: String(row.name ?? row.table ?? ''),
@@ -94,14 +79,7 @@ export class MetadataService implements OnModuleInit {
           roles: {} as Record<RequestMethod, string[]>,
         };
         for (const [column, method] of Object.entries(METHOD_COLUMNS)) {
-          let roles: string[] = DEFAULT_READ_ROLES;
-          try {
-            const parsed = typeof row[column] === 'string' ? JSON.parse(row[column]) : row[column];
-            roles = Array.isArray(parsed) ? parsed.map(String) : roles;
-          } catch {
-            // 保底默认
-          }
-          entry.roles[method] = roles;
+          entry.roles[method] = this.parseRoleColumn(row[column], entry.table, column);
         }
         if (row.fake_delete) {
           try {
@@ -121,20 +99,43 @@ export class MetadataService implements OnModuleInit {
         }
       }
       this.accessMap = loaded;
+      this.accessUnavailable = false;
+      this.accessUnavailableLogged = false;
       await this.tryLoadRequestTable();
     } catch {
-      if (this.dbAvailable || this.accessMap.size <= 6) {
-        this.logger.warn('access 表不存在或不可访问，权限校验使用内置默认（读放开/写仅 OWNER,ADMIN）');
-        this.dbAvailable = false;
+      // fail-closed：清空矩阵并标记不可用，恢复前所有请求拒绝
+      this.accessMap = new Map();
+      this.accessUnavailable = true;
+      if (!this.accessUnavailableLogged) {
+        this.logger.error(`${ACCESS_UNAVAILABLE_MESSAGE}，所有请求将被拒绝`);
+        this.accessUnavailableLogged = true;
       }
     }
   }
 
-  private loadBuiltinDefaultsInto(target: Map<string, AccessEntry>): void {
-    const systemTables = ['access', 'request', 'function', 'document', 'column', 'table'];
-    for (const t of systemTables) {
-      target.set(t, this.makeEntry(t, DEFAULT_READ_ROLES, DEFAULT_LIST_ROLES, []));
+  /** 角色列解析：[]、NULL、非法 JSON 或非数组一律视为无角色允许（fail-closed） */
+  private parseRoleColumn(raw: any, table: string, column: string): string[] {
+    if (raw === null || raw === undefined) {
+      this.logger.warn(`access 表 ${table} 的 ${column} 列为 NULL，视为无角色允许`);
+      return [];
     }
+    let parsed: any = raw;
+    if (typeof raw === 'string') {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        this.logger.warn(`access 表 ${table} 的 ${column} 列为非法 JSON，视为无角色允许`);
+        return [];
+      }
+    }
+    if (!Array.isArray(parsed)) {
+      this.logger.warn(`access 表 ${table} 的 ${column} 列非角色数组，视为无角色允许`);
+      return [];
+    }
+    if (parsed.length === 0) {
+      this.logger.warn(`access 表 ${table} 的 ${column} 列为空数组，视为无角色允许`);
+    }
+    return parsed.map(String);
   }
 
   private async tryLoadRequestTable(): Promise<void> {

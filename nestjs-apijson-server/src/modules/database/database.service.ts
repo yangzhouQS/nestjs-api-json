@@ -8,7 +8,21 @@ import {
   openSqliteDatabase,
   runSqliteTransaction,
 } from './sqlite-adapter';
-import { seedSqliteDatabase } from './sqlite-seeder';
+import { seedSqliteDatabase, SeedMode } from './sqlite-seeder';
+import { recordLog } from '@/common/logging/server-log';
+
+/**
+ * MySQL 的 insertId 是本批第一条的自增 id；对外统一成 SQLite 的“最后一条”语义，
+ * 供上层换算批量插入的起始 id
+ */
+function toLastInsertIdHeader(header: any): any {
+  const affectedRows = Number(header?.affectedRows ?? 0);
+  const insertId = Number(header?.insertId ?? 0);
+  if (insertId > 0 && affectedRows > 1) {
+    return { ...header, insertId: insertId + affectedRows - 1 };
+  }
+  return header;
+}
 
 /**
  * MySQL连接池类型
@@ -54,10 +68,31 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * 获取当前数据库类型（sqlite/mysql/postgres，@cast 方言映射用）
+   */
+  getDatabaseType(): string {
+    return this.config.type;
+  }
+
+  /**
+   * 输出结构化 SQL 日志（自动附带当前请求标识），供调试台按请求关联
+   */
+  private recordSql(sql: string, params: any[]): void {
+    recordLog({
+      time: Date.now(),
+      level: 'debug',
+      scope: DatabaseService.name,
+      message: '执行SQL语句',
+      sql,
+      params,
+    });
+  }
+
+  /**
    * 执行查询
    */
   async query(sql: string, params: any[] = []): Promise<any> {
-    this.logger.debug(`执行SQL语句: ${sql}, 参数: ${JSON.stringify(params)}`);
+    this.recordSql(sql, params);
 
     try {
       // 根据数据库类型执行查询
@@ -104,7 +139,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         throw new Error('SQLite数据库未初始化');
       }
       return runSqliteTransaction(db, async () => {
-        const txQuery = async (sql: string, params: any[] = []) => executeSqliteStatement(db, sql, params);
+        const txQuery = async (sql: string, params: any[] = []) => {
+          this.recordSql(sql, params);
+          return executeSqliteStatement(db, sql, params);
+        };
         return fn(txQuery);
       });
     }
@@ -115,10 +153,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     try {
       await conn.beginTransaction();
       const txQuery = async (sql: string, params: any[] = []) => {
+        this.recordSql(sql, params);
         const [result] = await conn.query(sql, params);
         const isResultSetHeader = result && typeof result === 'object' && 'affectedRows' in result && 'insertId' in result;
         if (isResultSetHeader) {
-          return result;
+          return toLastInsertIdHeader(result);
         }
         return { rows: Array.isArray(result) ? result : [], rowCount: Array.isArray(result) ? result.length : 0 };
       };
@@ -315,6 +354,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return runSqliteTransaction(this.sqliteDb, async () => {
         const results: any[] = [];
         for (const query of queries) {
+          this.recordSql(query.sql, query.params || []);
           results.push(executeSqliteStatement(this.sqliteDb!, query.sql, query.params || []));
         }
         return results;
@@ -332,8 +372,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       await connection.beginTransaction();
 
       for (const query of queries) {
+        this.recordSql(query.sql, query.params || []);
         const [rows] = await connection.query(query.sql, query.params || []);
-        results.push(rows);
+        results.push(toLastInsertIdHeader(rows));
       }
 
       await connection.commit();
@@ -385,9 +426,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       this.mysqlPool = mysql.createPool({
         host: mysqlConfig.host || 'localhost',
         port: mysqlConfig.port || 3306,
-        user: mysqlConfig.user || 'root',
+        user: mysqlConfig.username || mysqlConfig.user || 'root',
         password: mysqlConfig.password || '',
         database: mysqlConfig.database || 'test',
+        charset: 'utf8mb4',
+        // 日期时间按库内存储的字符串返回（yyyy-MM-dd HH:mm:ss），与官方 APIJSON 及 SQLite 行为一致，
+        // 否则会被驱动转成 UTC ISO 字符串并发生时区偏移
+        dateStrings: true,
+        // 与连接测试保持一致：启用 SSL 时不校验证书链，兼容内网自签名证书
+        ssl: mysqlConfig.ssl === true ? { rejectUnauthorized: false } : undefined,
         waitForConnections: true,
         connectionLimit: mysqlConfig.connectionLimit || 10,
         queueLimit: 0,
@@ -421,7 +468,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * 初始化SQLite连接（node:sqlite 真实实现 + 可选自动建表灌种子数据）
+   * 初始化SQLite连接（node:sqlite 真实实现 + 按种子模式建表灌数据）
    */
   private initializeSQLiteConnection(): void {
     this.logger.debug('初始化SQLite连接');
@@ -431,8 +478,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       this.sqliteDb = openSqliteDatabase(
         sqliteConfig.storage || sqliteConfig.database || ':memory:',
       );
-      if (sqliteConfig.seed !== false) {
-        seedSqliteDatabase(this.sqliteDb);
+      const seedMode = resolveSeedMode(sqliteConfig.seed);
+      if (seedMode !== false) {
+        seedSqliteDatabase(this.sqliteDb, seedMode);
         this.logger.log(`SQLite数据库已就绪并完成业务表初始化: ${sqliteConfig.storage || sqliteConfig.database || ':memory:'}`);
       } else {
         this.logger.log(`SQLite数据库已就绪（跳过自动建表）: ${sqliteConfig.storage || sqliteConfig.database || ':memory:'}`);
@@ -468,7 +516,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       
       if (isResultSetHeader) {
         // INSERT/UPDATE/DELETE 操作，返回 ResultSetHeader 对象
-        return result;
+        return toLastInsertIdHeader(result);
       } else {
         // SELECT 查询，返回数组格式
         return {
@@ -848,4 +896,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       }
     }
   }
+}
+
+/** 种子配置归一化：false 表示完全不建表；true/未传等同 always；auto/never 按字面 */
+function resolveSeedMode(seed: unknown): SeedMode | false {
+  if (seed === false) {
+    return false;
+  }
+  if (seed === 'auto' || seed === 'never') {
+    return seed;
+  }
+  return 'always';
 }

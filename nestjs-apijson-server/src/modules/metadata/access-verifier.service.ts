@@ -1,10 +1,11 @@
 /**
  * 权限验证服务：对齐官方 AbstractVerifier.verifyAccess / verifyRequest / verifyRepeat
- * - verifyAccess：access 矩阵逐表强制校验；未登录且需要 LOGIN+ 时抛 407，否则 403
+ * - verifyAccess：access 矩阵逐表强制校验（fail-closed，未配置/空角色一律拒绝）；未登录且需要 LOGIN+ 时抛 407，否则 403
  * - verifyRole：@role 显式声明校验（角色不足即拒绝）
  * - applyOwnerFilter：OWNER 场景自动注入 userId = visitor.id 行级过滤
  * - verifyWrite：request 表 Structure 预校验（NECESSARY/DISALLOW）+ UNIQUE 查重
  * - applyFakeDelete：假删 SELECT/UPDATE 过滤与 DELETE 转译注入
+ * - @raw 指令仅 OWNER 与 ADMIN 可用（低于 OWNER 抛 403）
  */
 
 import { Injectable, Logger } from '@nestjs/common';
@@ -25,18 +26,27 @@ export class AccessVerifierService {
     private readonly database: DatabaseService,
   ) {}
 
-  /** 逐表强制权限校验（主流水线接入点） */
+  /** 逐表强制权限校验（主流水线接入点，fail-closed） */
   verifyAccess(spec: TableSpec, visitor: Visitor = getCurrentVisitor()): void {
     const table = spec.name;
     const method = spec.method;
 
+    // access 配置不可用：拒绝所有请求（含 ADMIN）
+    if (this.metadata.isAccessUnavailable()) {
+      const unavailableMsg = this.metadata.accessUnavailableMessage;
+      throw visitor.id === null ? errNotLoggedIn(unavailableMsg) : errForbidden(unavailableMsg);
+    }
+
     const allowed = this.metadata.getAllowedRoles(table, method);
     if (allowed.length === 0) {
-      // 未配置表：读默认放开（告警），写一律拒绝
-      if (method === RequestMethod.GET || method === RequestMethod.HEAD || method === RequestMethod.GETS || method === RequestMethod.HEADS) {
-        return;
-      }
-      throw errForbidden(`表 ${table} 未配置写权限`);
+      // fail-closed：不在 access 表或角色列为空（[]/NULL/非法 JSON）一律拒绝
+      const configured = this.metadata.getAccessEntry(table) !== undefined;
+      const message = configured
+        ? visitor.id === null
+          ? `游客不允许访问表 ${table} 的 ${method} 操作`
+          : `角色 ${visitor.role} 不允许访问表 ${table} 的 ${method} 操作`
+        : `表 ${table} 未配置访问权限`;
+      throw visitor.id === null ? errNotLoggedIn(message) : errForbidden(message);
     }
 
     // @role 显式声明：访问者角色必须不低于声明角色，且声明角色必须在允许列表内
@@ -46,6 +56,11 @@ export class AccessVerifierService {
           ? errNotLoggedIn(`访问表 ${table} 需要至少 ${spec.role} 角色`)
           : errForbidden(`访问表 ${table} 需要至少 ${spec.role} 角色`);
       }
+    }
+
+    // @raw 仅 OWNER 与 ADMIN 可用
+    if (spec.rawKeys.size > 0 && !isRoleAtLeast(visitor.role, 'OWNER')) {
+      throw errForbidden(`角色 ${visitor.role} 不允许使用 @raw 指令`);
     }
 
     const granted = allowed.includes(visitor.role);

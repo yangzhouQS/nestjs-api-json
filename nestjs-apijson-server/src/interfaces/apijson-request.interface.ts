@@ -171,8 +171,8 @@ export interface DatabaseConfig {
   timeout: number;
   /** SQLite 专用：库文件路径（默认取 database，支持 :memory:） */
   storage?: string;
-  /** SQLite 专用：启动时自动建业务表并灌入演示数据，默认 true */
-  seed?: boolean;
+  /** SQLite 专用：种子策略 always/auto/never（布尔兼容历史取值：true=always，false=不建表） */
+  seed?: boolean | 'always' | 'auto' | 'never';
 }
 
 /**
