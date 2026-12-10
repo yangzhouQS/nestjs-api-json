@@ -1,0 +1,10 @@
+node_modules
+out
+release
+server-runtime
+test-results
+test-results-mysql
+playwright-report
+*.log
+# 冒烟测试的假服务夹具必须入库（其路径含 dist 段，需抵消根 .gitignore 的 dist 规则）
+!test/fixtures/fake-server/dist/

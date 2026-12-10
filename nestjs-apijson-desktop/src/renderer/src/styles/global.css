@@ -1,0 +1,118 @@
+:root {
+  --app-bg: #f2f3f5;
+  --app-panel-bg: #ffffff;
+  --app-text: #303133;
+  --app-text-secondary: #909399;
+  --app-border: #e4e7ed;
+  --app-spacing: 16px;
+  --app-top-bar-height: 48px;
+  --app-nav-width: 168px;
+  --app-log-panel-height: 260px;
+  --app-radius: 8px;
+  color-scheme: light;
+}
+
+html.dark {
+  --app-bg: #1a1a1a;
+  --app-panel-bg: #141414;
+  --app-text: #e5eaf3;
+  --app-text-secondary: #a3a6ad;
+  --app-border: #414243;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: 'Microsoft YaHei', 'Segoe UI', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  font-size: 14px;
+  color: var(--app-text);
+  background-color: var(--app-bg);
+}
+
+#app {
+  height: 100%;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
+.app-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.app-nav {
+  width: var(--app-nav-width);
+  flex: 0 0 auto;
+  border-right: 1px solid var(--app-border);
+  background-color: var(--app-panel-bg);
+  padding-top: var(--app-spacing);
+  overflow-y: auto;
+}
+
+.app-nav .el-menu {
+  --el-menu-bg-color: transparent;
+  --el-menu-hover-bg-color: var(--el-fill-color-light);
+  border-right: none;
+}
+
+.app-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.page {
+  padding: var(--app-spacing);
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-spacing);
+  max-width: 980px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.mono-text {
+  font-family: Consolas, 'Courier New', monospace;
+  word-break: break-all;
+}
+
+.inline-field {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+
+.inline-field .el-input {
+  flex: 1 1 auto;
+}
+
+.placeholder-page {
+  align-items: flex-start;
+}
+
+.placeholder-page .placeholder-body {
+  padding: 32px 16px;
+  color: var(--app-text-secondary);
+  text-align: center;
+  width: 100%;
+}

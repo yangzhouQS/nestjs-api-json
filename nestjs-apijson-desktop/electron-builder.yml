@@ -1,0 +1,26 @@
+appId: com.apijson.desktop
+productName: APIJSON Desktop
+directories:
+  output: release
+files:
+  - out/**
+extraResources:
+  - from: server-runtime
+    to: server
+  - from: server-runtime/node_modules
+    to: server/node_modules
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: APIJSON-Desktop-Setup-${version}.exe
+portable:
+  artifactName: APIJSON-Desktop-${version}-portable.exe
