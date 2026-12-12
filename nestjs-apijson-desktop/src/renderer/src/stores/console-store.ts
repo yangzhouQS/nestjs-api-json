@@ -220,6 +220,7 @@ export const useConsoleStore = defineStore('consoleStore', () => {
         endpoint.value,
         bodyText.value,
         token,
+        serverStore.globalPrefix,
       )
       response.value = {
         httpStatus: result.httpStatus,

@@ -106,6 +106,16 @@ describe('console store', () => {
     expect(JSON.parse(storage.get(CONSOLE_HISTORY_STORAGE_KEY) ?? '[]')).toHaveLength(1)
   })
 
+  it('服务配置了全局前缀时，请求地址带上前缀', async () => {
+    prepareRunningServer()
+    useServerStore().status = { state: 'running', baseUrl: BASE_URL, port: 9377, globalPrefix: 'api' }
+    fakeFetch.mockResolvedValueOnce(makeFetchResponse({ code: 200, msg: 'success' }, 'req-prefix'))
+    const store = useConsoleStore()
+    await store.send()
+    expect((fakeFetch.mock.calls[0] as unknown as [string])[0]).toBe(`${BASE_URL}/api/get`)
+    expect(store.response?.code).toBe(200)
+  })
+
   it('游客被拒时识别 407', async () => {
     prepareRunningServer()
     fakeFetch.mockResolvedValueOnce(

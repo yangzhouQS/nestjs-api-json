@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
-import { sendConsoleRequest } from '@renderer/services/console-request'
+import { buildConsoleUrl, sendConsoleRequest } from '@renderer/services/console-request'
 
 interface FakeResponse {
   status: number
@@ -85,5 +85,20 @@ describe('console request', () => {
     await expect(
       sendConsoleRequest('http://127.0.0.1:9377', 'get', '{}', null),
     ).rejects.toThrow('请求发送失败：boom ECONNREFUSED')
+  })
+
+  it('配置了全局前缀时，请求地址带上前缀', async () => {
+    fakeFetch.mockResolvedValue(makeResponse('{"code":200}', 200, 'req-5'))
+    await sendConsoleRequest('http://127.0.0.1:9377', 'get', '{}', null, 'api')
+    expect((fakeFetch.mock.calls[0] as unknown as [string])[0]).toBe('http://127.0.0.1:9377/api/get')
+
+    await sendConsoleRequest('http://127.0.0.1:9377', 'gets', '{}', null, '/v1/')
+    expect((fakeFetch.mock.calls[1] as unknown as [string])[0]).toBe('http://127.0.0.1:9377/v1/gets')
+  })
+
+  it('请求地址拼接：去掉基地址尾部与前缀首尾的多余斜杠，空前缀保持原样', () => {
+    expect(buildConsoleUrl('http://127.0.0.1:5000/', 'get', '')).toBe('http://127.0.0.1:5000/get')
+    expect(buildConsoleUrl('http://127.0.0.1:5000', 'get', 'api')).toBe('http://127.0.0.1:5000/api/get')
+    expect(buildConsoleUrl('http://127.0.0.1:5000//', 'post', '//a/b//')).toBe('http://127.0.0.1:5000/a/b/post')
   })
 })

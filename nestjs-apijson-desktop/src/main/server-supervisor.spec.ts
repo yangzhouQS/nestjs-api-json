@@ -168,6 +168,13 @@ describe('服务监督器', () => {
     expect(serverLogs[0].scope).toBe('DatabaseService')
   })
 
+  it('状态里带上服务使用的全局前缀，调试台据此拼接接口地址', async () => {
+    const { supervisor } = createHarness({ describeGlobalPrefix: () => 'api' })
+    const status = await supervisor.start()
+    expect(status.state).toBe('running')
+    expect(status.globalPrefix).toBe('api')
+  })
+
   it('运行中意外退出会自动重启，三次仍失败后进入 crashed', async () => {
     const { supervisor, sessions, timers } = createHarness()
     await supervisor.start()
@@ -202,6 +209,42 @@ describe('服务监督器', () => {
     await starting
     expect(supervisor.getStatus().state).toBe('running')
     expect(sessions).toHaveLength(2)
+  })
+
+  it('启动阶段反复崩溃时重启有上限：三次后进入 crashed，不再继续拉起', async () => {
+    // 每个会话都卡在预检阶段，随后进程退出：模拟服务进程在启动阶段反复崩溃
+    const { supervisor, sessions, timers } = createHarness({
+      spawn: () => {
+        const session = new FakeSession()
+        session.respond('db.testConnection', () => new Promise(() => undefined))
+        sessions.push(session)
+        return session
+      },
+    })
+    const crashDuringStartup = async () => {
+      const session = sessions[sessions.length - 1]
+      session.emitExit(1)
+      session.disconnect()
+      await flush()
+    }
+
+    const starting = supervisor.start()
+    await flush()
+    await crashDuringStartup()
+    expect(supervisor.getStatus().state).toBe('starting')
+
+    for (let attempt = 0; attempt < RESTART_DELAYS_MS.length; attempt += 1) {
+      timers.runAll()
+      await flush()
+      await crashDuringStartup()
+    }
+    await starting
+
+    expect(supervisor.getStatus().state).toBe('crashed')
+    expect(sessions).toHaveLength(RESTART_DELAYS_MS.length + 1)
+    timers.runAll()
+    await flush()
+    expect(sessions).toHaveLength(RESTART_DELAYS_MS.length + 1)
   })
 
   it('stop 调用 shutdown 并等待进程退出，不强制结束', async () => {

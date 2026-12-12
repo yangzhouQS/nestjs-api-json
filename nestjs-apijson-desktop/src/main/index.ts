@@ -3,6 +3,7 @@ import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { handleAppScheme, registerAppScheme } from './app-protocol'
 import {
+  FORK_TIME_ENV,
   buildConnectionConfig,
   buildServerEnv,
   describeDataSource,
@@ -10,7 +11,7 @@ import {
 } from './env-builder'
 import { registerIpc } from './ipc'
 import { LogBuffer } from './log-buffer'
-import { APP_USER_DATA_NAME, DEV_RENDERER_ORIGIN, rendererOrigin, resolveServerDir } from './paths'
+import { APP_USER_DATA_NAME, corsOrigins, resolveServerDir } from './paths'
 import { spawnElectronSession } from './process-launcher'
 import { SafeStorageCipher } from './secret-cipher'
 import { ServerSupervisor } from './server-supervisor'
@@ -84,7 +85,9 @@ async function bootstrap(): Promise<void> {
   const isPackaged = app.isPackaged
   const userDataDir = app.getPath('userData')
   const store = new SettingsStore(userDataDir, new SafeStorageCipher())
-  const serverEnv = { APIJSON_SERVER_DIR: resolveServerDir(isPackaged) }
+  // fork 时就注入的变量：服务端模块在被加载的那一刻就会读取其中一部分（如 IGNORE_ENV_FILE），
+  // 而连接测试会先于 start 触发模块加载，所以不能等到 start 才注入
+  const serverEnv = { ...FORK_TIME_ENV, APIJSON_SERVER_DIR: resolveServerDir(isPackaged) }
   const currentSecrets = (): string | null => store.getSecret(MYSQL_PASSWORD_KEY)
   const currentSettings = (): ReturnType<SettingsStore['getSettings']> => store.getSettings()
 
@@ -103,12 +106,14 @@ async function bootstrap(): Promise<void> {
       const settings = currentSettings()
       return {
         env: buildServerEnv(settings, userDataDir, store.ensureJwtSecret(), currentSecrets()),
-        corsOrigins: [rendererOrigin(), DEV_RENDERER_ORIGIN],
+        // 打包版只放行应用自身的来源，开发服务器来源仅开发态放行
+        corsOrigins: corsOrigins(),
         globalPrefix: settings.server.globalPrefix,
         port: settings.server.port,
       }
     },
     describeDataSource: () => describeDataSource(currentSettings()),
+    describeGlobalPrefix: () => currentSettings().server.globalPrefix,
     onServerLog: (entry) => logBuffer.push(entry),
   })
   supervisor = instance

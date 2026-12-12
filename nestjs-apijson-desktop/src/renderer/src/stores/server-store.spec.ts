@@ -37,6 +37,17 @@ describe('server store', () => {
     statusListeners.length = 0
   })
 
+  it('接口根地址带上全局前缀，服务未运行时为空', () => {
+    const store = useServerStore()
+    expect(store.apiBaseUrl).toBe('')
+    store.status = { state: 'running', baseUrl: 'http://127.0.0.1:5000', port: 5000, globalPrefix: 'api' }
+    expect(store.baseUrl).toBe('http://127.0.0.1:5000')
+    expect(store.globalPrefix).toBe('api')
+    expect(store.apiBaseUrl).toBe('http://127.0.0.1:5000/api')
+    store.status = { state: 'running', baseUrl: 'http://127.0.0.1:5000', port: 5000 }
+    expect(store.apiBaseUrl).toBe('http://127.0.0.1:5000')
+  })
+
   it('bind 先拉取一次状态再订阅变化', async () => {
     const store = useServerStore()
     await store.bind()

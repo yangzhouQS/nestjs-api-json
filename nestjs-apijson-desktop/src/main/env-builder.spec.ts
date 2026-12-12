@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { defaultSettings, type DesktopSettings } from '@shared/settings'
 import {
+  FORK_TIME_ENV,
   buildConnectionConfig,
   buildServerEnv,
   describeDataSource,
@@ -92,6 +93,14 @@ describe('启动环境组装', () => {
       ssl: false,
     })
     expect(buildServerEnv(withoutSsl, dir, 'jwt-secret', null).DB_SSL).toBe('false')
+  })
+
+  it('fork 时注入的变量与 start 时注入的取值一致（模块加载早于 start，两处不能漂移）', () => {
+    const env = buildServerEnv(defaultSettings(), userData(), 'jwt-secret', null)
+    for (const [key, value] of Object.entries(FORK_TIME_ENV)) {
+      expect(env[key]).toBe(value)
+    }
+    expect(Object.keys(FORK_TIME_ENV).sort()).toEqual(['CACHE_TYPE', 'IGNORE_ENV_FILE', 'LOCAL_ADMIN'])
   })
 
   it('数据源描述用于界面展示', () => {

@@ -117,3 +117,26 @@ test('恢复默认配置后游客权限清除', async () => {
   const gets = await readMomentGets(page)
   expect(gets).not.toContain('UNKNOWN')
 })
+
+test('配置全局前缀后调试台仍能正常请求，界面展示带前缀的接口地址', async () => {
+  await page.evaluate(() =>
+    window.apijson.settings.save({ server: { globalPrefix: 'api' } }).then(() => window.apijson.server.restart()),
+  )
+  await waitForRunning(page)
+  const status = await page.evaluate(() => window.apijson.server.getStatus())
+  expect(status.globalPrefix).toBe('api')
+
+  await switchRoute(page, '#/console')
+  await setRequestBody(page, '{"User":{"id":1}}')
+  await page.click('button:has-text("发送")')
+  await expect(page.locator('.response-summary .summary-code')).toHaveText('200', { timeout: 20000 })
+
+  const shown = ((await page.locator('.top-bar .base-url').textContent()) ?? '').trim()
+  expect(shown).toBe(`${status.baseUrl}/api`)
+
+  await page.evaluate(() =>
+    window.apijson.settings.save({ server: { globalPrefix: '' } }).then(() => window.apijson.server.restart()),
+  )
+  await waitForRunning(page)
+  expect((await page.evaluate(() => window.apijson.server.getStatus())).globalPrefix).toBe('')
+})

@@ -41,6 +41,16 @@ export function buildConnectionConfig(
   return config
 }
 
+/**
+ * fork 服务进程时就注入的环境变量。服务端模块被加载的那一刻就会读取其中一部分（如 IGNORE_ENV_FILE），
+ * 而连接测试会先于 start 触发模块加载，所以不能等到 start 才注入；start 时的环境变量取值与此保持一致
+ */
+export const FORK_TIME_ENV: Readonly<Record<string, string>> = {
+  IGNORE_ENV_FILE: 'true',
+  LOCAL_ADMIN: '1',
+  CACHE_TYPE: 'memory',
+}
+
 export function buildServerEnv(
   settings: DesktopSettings,
   userDataDir: string,
@@ -50,10 +60,8 @@ export function buildServerEnv(
   const env: Record<string, string> = {
     DB_TYPE: settings.dataSource.type,
     DB_SQLITE_SEED: 'auto',
-    IGNORE_ENV_FILE: 'true',
     JWT_SECRET: jwtSecret,
-    CACHE_TYPE: 'memory',
-    LOCAL_ADMIN: '1',
+    ...FORK_TIME_ENV,
   }
   const source = settings.dataSource
   if (source.type === 'sqlite') {

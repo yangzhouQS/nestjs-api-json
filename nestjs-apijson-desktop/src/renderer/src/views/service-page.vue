@@ -83,7 +83,7 @@ const copyText = async (text: string): Promise<boolean> => {
 }
 
 const handleCopy = async (): Promise<void> => {
-  const url = serverStore.baseUrl
+  const url = serverStore.apiBaseUrl
   if (!url) return
   const copied = await copyText(url)
   if (copied) {
@@ -229,9 +229,9 @@ onUnmounted(() => {
       <el-descriptions :column="1" border>
         <el-descriptions-item label="接口地址">
           <div class="descriptions-inline">
-            <span v-if="serverStore.baseUrl" class="mono-text">{{ serverStore.baseUrl }}</span>
+            <span v-if="serverStore.apiBaseUrl" class="mono-text">{{ serverStore.apiBaseUrl }}</span>
             <span v-else>未运行</span>
-            <el-button v-if="serverStore.baseUrl" size="small" @click="handleCopy">复制</el-button>
+            <el-button v-if="serverStore.apiBaseUrl" size="small" @click="handleCopy">复制</el-button>
           </div>
         </el-descriptions-item>
         <el-descriptions-item label="数据源">

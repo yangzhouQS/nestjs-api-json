@@ -19,6 +19,8 @@ export interface SupervisorDependencies {
   preflightParams: () => unknown
   startParams: () => unknown
   describeDataSource?: () => string | undefined
+  /** 服务当前使用的全局前缀（随状态下发，调试台据此拼接接口地址） */
+  describeGlobalPrefix?: () => string | undefined
   onServerLog?: (entry: ServerLogEntry) => void
   setTimer?: (callback: () => void, ms: number) => unknown
   clearTimer?: (handle: unknown) => void
@@ -140,7 +142,10 @@ export class ServerSupervisor {
 
   private async launchInner(): Promise<ServerStatus> {
     const generation = ++this.generation
-    this.set('starting', { dbSummary: this.deps.describeDataSource?.() })
+    this.set('starting', {
+      dbSummary: this.deps.describeDataSource?.(),
+      globalPrefix: this.deps.describeGlobalPrefix?.(),
+    })
     let session: SupervisorSession
     try {
       session = this.deps.spawn()
@@ -226,7 +231,11 @@ export class ServerSupervisor {
     this.session = null
     const state = this.status.state
     if (state === 'stopping' || state === 'stopped' || state === 'error') return
-    if (Date.now() - (this.status.startedAt ?? 0) >= STABLE_UPTIME_MS) this.crashes = 0
+    // 只有“稳定运行过一段时间之后”的崩溃才重置计数。启动阶段没有 startedAt，
+    // 若把缺失当成 0 会让判断恒真，进程反复崩溃于启动期时会以最短间隔无限重启，永远到不了 crashed
+    if (this.status.startedAt !== undefined && Date.now() - this.status.startedAt >= STABLE_UPTIME_MS) {
+      this.crashes = 0
+    }
     if (this.crashes >= RESTART_DELAYS_MS.length) {
       this.set('crashed', {
         lastError: `服务意外退出（退出码 ${code}），自动重启 ${this.crashes} 次后仍然失败`,
@@ -261,8 +270,14 @@ export class ServerSupervisor {
     const previous = this.status
     const keep =
       state === 'running' || state === 'stopping'
-        ? { baseUrl: previous.baseUrl, port: previous.port, dbSummary: previous.dbSummary, startedAt: previous.startedAt }
-        : { dbSummary: previous.dbSummary }
+        ? {
+            baseUrl: previous.baseUrl,
+            port: previous.port,
+            dbSummary: previous.dbSummary,
+            globalPrefix: previous.globalPrefix,
+            startedAt: previous.startedAt,
+          }
+        : { dbSummary: previous.dbSummary, globalPrefix: previous.globalPrefix }
     this.status = { state, ...keep, ...patch }
     for (const listener of [...this.listeners]) listener(this.getStatus())
   }

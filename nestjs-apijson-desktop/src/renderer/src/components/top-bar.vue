@@ -42,7 +42,7 @@ const copyText = async (text: string): Promise<boolean> => {
 }
 
 const handleCopy = async (): Promise<void> => {
-  const url = serverStore.baseUrl
+  const url = serverStore.apiBaseUrl
   if (!url) return
   const copied = await copyText(url)
   if (copied) {
@@ -68,8 +68,8 @@ onMounted(() => {
       <span class="state-dot" :class="stateClass"></span>
       <span class="state-text">{{ serverStore.stateText }}</span>
     </div>
-    <div v-if="serverStore.baseUrl" class="top-bar-center">
-      <span class="base-url mono-text">{{ serverStore.baseUrl }}</span>
+    <div v-if="serverStore.apiBaseUrl" class="top-bar-center">
+      <span class="base-url mono-text">{{ serverStore.apiBaseUrl }}</span>
       <el-button size="small" @click="handleCopy">复制</el-button>
     </div>
     <div class="top-bar-side top-bar-right">

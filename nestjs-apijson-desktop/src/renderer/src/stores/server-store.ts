@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { SERVER_STATE_TEXT, type ServerStatus } from '@shared/server-status'
+import { SERVER_STATE_TEXT, buildApiBaseUrl, type ServerStatus } from '@shared/server-status'
 
 export const useServerStore = defineStore('serverStore', () => {
   const status = ref<ServerStatus>({ state: 'stopped' })
@@ -9,6 +9,9 @@ export const useServerStore = defineStore('serverStore', () => {
   const isRunning = computed(() => status.value.state === 'running')
   const stateText = computed(() => SERVER_STATE_TEXT[status.value.state])
   const baseUrl = computed(() => status.value.baseUrl ?? '')
+  const globalPrefix = computed(() => status.value.globalPrefix ?? '')
+  /** 接口根地址：带全局前缀，调用接口、展示与复制都用它；Swagger 仍挂在来源根路径下 */
+  const apiBaseUrl = computed(() => (baseUrl.value ? buildApiBaseUrl(baseUrl.value, globalPrefix.value) : ''))
 
   const bind = (): Promise<() => void> => {
     if (activeBinding) return activeBinding
@@ -40,5 +43,16 @@ export const useServerStore = defineStore('serverStore', () => {
     return status.value
   }
 
-  return { status, isRunning, stateText, baseUrl, bind, start, stop, restart }
+  return {
+    status,
+    isRunning,
+    stateText,
+    baseUrl,
+    globalPrefix,
+    apiBaseUrl,
+    bind,
+    start,
+    stop,
+    restart,
+  }
 })

@@ -97,7 +97,11 @@ declare global {
   }
   interface Window {
     apijson: {
-      server: { getStatus(): Promise<{ baseUrl: string }> }
+      server: {
+        getStatus(): Promise<{ baseUrl: string; state?: string; globalPrefix?: string }>
+        restart(): Promise<{ baseUrl: string; state?: string; globalPrefix?: string }>
+      }
+      settings: { save(patch: Record<string, unknown>): Promise<unknown> }
       admin: { call(method: string, params?: Record<string, unknown>): Promise<{ rows: ApijsonAdminRow[] }> }
     }
     location: { hash: string }

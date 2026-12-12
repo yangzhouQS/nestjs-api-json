@@ -6,13 +6,24 @@ export interface ConsoleRequestResult {
   body: unknown
 }
 
+import { buildApiBaseUrl } from '@shared/server-status'
+
 const REQUEST_ID_HEADER = 'x-apijson-request-id'
+
+/**
+ * 拼接调试台请求地址。服务配置了全局前缀时端点挂在 <接口根地址>/<端点> 下，
+ * 前缀首尾与基地址尾部的多余斜杠都会被去掉；空前缀保持 <基地址>/<端点>
+ */
+export function buildConsoleUrl(baseUrl: string, endpoint: string, globalPrefix = ''): string {
+  return `${buildApiBaseUrl(baseUrl, globalPrefix)}/${endpoint}`
+}
 
 export async function sendConsoleRequest(
   baseUrl: string,
   endpoint: string,
   bodyText: string,
   token: string | null,
+  globalPrefix = '',
 ): Promise<ConsoleRequestResult> {
   const startedAt = Date.now()
   const headers: Record<string, string> = { 'content-type': 'application/json' }
@@ -21,7 +32,7 @@ export async function sendConsoleRequest(
   }
   let response: Response
   try {
-    response = await fetch(`${baseUrl}/${endpoint}`, {
+    response = await fetch(buildConsoleUrl(baseUrl, endpoint, globalPrefix), {
       method: 'POST',
       headers,
       body: bodyText,
