@@ -16,6 +16,7 @@ import {
   type AccessOperation,
   type AccessPresetId,
 } from '@renderer/services/access-summary'
+import { useSchemaStore } from '@renderer/stores/schema-store'
 
 const toErrorMessage = (error: unknown): string => {
   if (error instanceof Error) return error.message
@@ -154,6 +155,8 @@ export const useAccessStore = defineStore('accessStore', () => {
           removedNames: removedNames.value,
         }),
       )
+      // 权限矩阵变化后清空调试台的元数据缓存（设计方案 7.3）
+      useSchemaStore().invalidate()
       await load()
       return true
     } catch (error) {
@@ -170,6 +173,8 @@ export const useAccessStore = defineStore('accessStore', () => {
     resetError.value = ''
     try {
       await window.apijson.admin.call('access.resetDefaults')
+      // 权限矩阵变化后清空调试台的元数据缓存（设计方案 7.3）
+      useSchemaStore().invalidate()
       await load()
       return true
     } catch (error) {

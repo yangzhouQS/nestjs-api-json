@@ -143,7 +143,16 @@ export const useConsoleStore = defineStore('consoleStore', () => {
     return code === 407 || code === 403
   })
 
-  const sendDisabled = computed(() => sending.value || !isBodyValid.value || !serverStore.isRunning)
+  /** 构建器未完成行数：大于 0 时禁止发送（设计方案 4.4），通过简单计数传入避免循环依赖 */
+  const builderPending = ref(0)
+
+  const setBuilderPending = (count: number): void => {
+    builderPending.value = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0
+  }
+
+  const sendDisabled = computed(
+    () => sending.value || !isBodyValid.value || !serverStore.isRunning || builderPending.value > 0,
+  )
 
   const setBodyText = (value: string): void => {
     bodyText.value = value
@@ -287,11 +296,13 @@ export const useConsoleStore = defineStore('consoleStore', () => {
     sendError,
     response,
     history,
+    builderPending,
     isBodyValid,
     isDenied,
     sendDisabled,
     setBodyText,
     setBodyValid,
+    setBuilderPending,
     setIdentity,
     setEndpoint,
     send,

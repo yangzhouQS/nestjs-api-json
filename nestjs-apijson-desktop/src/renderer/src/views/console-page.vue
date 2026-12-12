@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Fold, Expand } from '@element-plus/icons-vue'
 import ServerNotRunningBanner from '@renderer/components/server-not-running-banner.vue'
 import EndpointPicker from '@renderer/components/console/endpoint-picker.vue'
 import IdentityPicker from '@renderer/components/console/identity-picker.vue'
@@ -9,7 +10,10 @@ import ResponseViewer from '@renderer/components/console/response-viewer.vue'
 import SqlList from '@renderer/components/console/sql-list.vue'
 import HistoryList from '@renderer/components/console/history-list.vue'
 import DeniedHint from '@renderer/components/console/denied-hint.vue'
+import TableCatalog from '@renderer/components/console/builder/table-catalog.vue'
+import BuilderPanel from '@renderer/components/console/builder/builder-panel.vue'
 import { useServerStore } from '@renderer/stores/server-store'
+import { useBuilderStore } from '@renderer/stores/builder-store'
 import {
   CONSOLE_EXAMPLES,
   useConsoleStore,
@@ -20,16 +24,76 @@ import {
 
 const serverStore = useServerStore()
 const consoleStore = useConsoleStore()
+const builderStore = useBuilderStore()
 
+// ---------- 三栏布局：表目录可折叠，窗口宽度小于 1200 像素时默认折叠（设计方案 5.1） ----------
+const catalogCollapsed = ref(window.innerWidth < 1200)
+
+const handleResize = (): void => {
+  if (window.innerWidth < 1200) {
+    catalogCollapsed.value = true
+  }
+}
+
+// ---------- 标签页：请求能被识别时默认显示构建器（设计方案 5.1、10.3） ----------
+const activeTab = ref<'build' | 'json'>(builderStore.parseInvalid ? 'json' : 'build')
+
+watch(
+  () => builderStore.parseInvalid,
+  (invalid) => {
+    if (invalid) {
+      activeTab.value = 'json'
+    }
+  },
+)
+
+const handleTabChange = (tab: string | number): void => {
+  activeTab.value = tab === 'json' ? 'json' : 'build'
+  if (tab === 'json') {
+    builderStore.markJsonViewed()
+  }
+}
+
+const jsonTabLabel = computed(() => (builderStore.jsonDirty ? '请求体（JSON） ●' : '请求体（JSON）'))
+
+// ---------- 端点与身份 ----------
 const endpointModel = computed<ConsoleEndpoint>({
   get: () => consoleStore.endpoint,
-  set: (value) => consoleStore.setEndpoint(value),
+  set: (value) => {
+    consoleStore.setEndpoint(value)
+    builderStore.conformToEndpoint()
+  },
 })
 
 const identityModel = computed<ConsoleIdentity>({
   get: () => consoleStore.identity,
   set: (value) => consoleStore.setIdentity(value),
 })
+
+// ---------- 表目录选表：已有主表且有内容时先确认（设计方案 5.2） ----------
+const handleCatalogSelect = (table: string): void => {
+  const root = builderStore.model.root
+  if (root?.table === table) {
+    builderStore.setCurrentPath([table])
+    return
+  }
+  const select = (): void => {
+    builderStore.selectRootTable(table)
+    activeTab.value = builderStore.parseInvalid ? 'json' : 'build'
+  }
+  const hasContent = (root?.conditions.length ?? 0) > 0 || (root?.relations.length ?? 0) > 0
+  if (root && hasContent) {
+    void ElMessageBox.confirm(
+      '更换主表将清空当前节点的字段、条件、排序与关联。',
+      `更换主表为 ${table}`,
+      { confirmButtonText: '更换', cancelButtonText: '取消', type: 'warning' },
+    )
+      .then(select)
+      .catch(() => undefined)
+    return
+  }
+  select()
+}
 
 const requestId = computed(() => consoleStore.response?.requestId ?? '')
 const deniedCode = computed(() => consoleStore.response?.code ?? 0)
@@ -61,6 +125,11 @@ const handleResendAsOwner = (): void => {
   void consoleStore.resendAsOwner()
 }
 
+const handleGotoJson = (): void => {
+  activeTab.value = 'json'
+  builderStore.markJsonViewed()
+}
+
 const handleKeydown = (event: KeyboardEvent): void => {
   if (event.ctrlKey && event.key === 'Enter') {
     event.preventDefault()
@@ -77,10 +146,12 @@ const handleKeydown = (event: KeyboardEvent): void => {
 
 onMounted(() => {
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('resize', handleResize)
 })
 </script>
 
@@ -119,9 +190,44 @@ onUnmounted(() => {
       </div>
     </el-card>
     <div class="console-columns">
-      <el-card class="console-card console-left">
-        <template #header>请求体（JSON）</template>
-        <div class="request-editor-area">
+      <div class="catalog-column" :class="{ 'catalog-column-collapsed': catalogCollapsed }">
+        <el-button
+          class="catalog-toggle"
+          :icon="catalogCollapsed ? Expand : Fold"
+          size="small"
+          text
+          @click="catalogCollapsed = !catalogCollapsed"
+        />
+        <TableCatalog
+          v-if="!catalogCollapsed"
+          class="catalog-panel"
+          :selected="builderStore.model.root?.table ?? null"
+          :role="consoleStore.identity.role"
+          @select="handleCatalogSelect"
+        />
+      </div>
+      <el-card class="console-card console-middle">
+        <div class="builder-tabs">
+          <button
+            class="builder-tab"
+            :class="{ 'builder-tab-active': activeTab === 'build' }"
+            @click="handleTabChange('build')"
+          >
+            构建器
+          </button>
+          <button
+            class="builder-tab"
+            :class="{ 'builder-tab-active': activeTab === 'json' }"
+            @click="handleTabChange('json')"
+          >
+            {{ jsonTabLabel }}
+          </button>
+        </div>
+        <div v-show="activeTab === 'build'" class="builder-area">
+          <BuilderPanel @goto-json="handleGotoJson" />
+        </div>
+        <div class="request-editor-area" :class="{ 'request-editor-area-compact': activeTab === 'build' }">
+          <div class="editor-pane-title">请求体（JSON）</div>
           <RequestEditor v-model="consoleStore.bodyText" v-model:valid="consoleStore.bodyValid" />
         </div>
         <div class="editor-actions">
@@ -199,13 +305,81 @@ onUnmounted(() => {
 
 .console-columns {
   display: grid;
-  grid-template-columns: minmax(340px, 2fr) minmax(420px, 3fr);
+  grid-template-columns: auto minmax(360px, 2fr) minmax(360px, 2fr);
   gap: var(--app-spacing);
   align-items: stretch;
 }
 
+.catalog-column {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 208px;
+  min-height: 480px;
+}
+
+.catalog-column-collapsed {
+  width: 40px;
+  align-items: center;
+}
+
+.catalog-toggle {
+  flex: none;
+}
+
+.catalog-panel {
+  flex: 1;
+  min-height: 0;
+  background: var(--el-bg-color);
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  padding: 8px;
+}
+
+.builder-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.builder-tab {
+  border: none;
+  background: none;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+
+.builder-tab:hover {
+  color: var(--el-color-primary);
+}
+
+.builder-tab-active {
+  color: var(--el-color-primary);
+  font-weight: 600;
+  border-bottom-color: var(--el-color-primary);
+}
+
+.builder-area {
+  margin-bottom: 12px;
+}
+
 .request-editor-area {
   height: 380px;
+}
+
+.request-editor-area-compact {
+  height: 220px;
+}
+
+.editor-pane-title {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  margin-bottom: 4px;
 }
 
 .editor-actions {
@@ -219,3 +393,5 @@ onUnmounted(() => {
   font-size: 11px;
 }
 </style>
+
+
