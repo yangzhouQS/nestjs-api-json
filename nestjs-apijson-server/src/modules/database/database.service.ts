@@ -499,8 +499,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
    * 执行MySQL查询
    */
   private async executeMySQLQuery(sql: string, params: any[]): Promise<any> {
-    this.logger.debug(`执行MySQL查询: ${sql}, 参数: ${JSON.stringify(params)}`);
-
     if (!this.mysqlPool) {
       throw new Error('MySQL连接池未初始化');
     }
@@ -547,8 +545,6 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
    * 执行SQLite查询（node:sqlite 真实实现，结果归一化为 MySQL 兼容形态）
    */
   private async executeSQLiteQuery(sql: string, params: any[]): Promise<any> {
-    this.logger.debug(`执行SQLite查询: ${sql}, 参数: ${JSON.stringify(params)}`);
-
     if (!this.sqliteDb) {
       throw new Error('SQLite数据库未初始化');
     }

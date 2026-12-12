@@ -11,7 +11,7 @@
 import { ParserLimits, RequestMethod, resolveTableMethod } from '../protocol/request-method';
 import { errIllegalArgument, errOutOfRange, errConditionError } from '../protocol/error-codes';
 import { GlobalKeys, inheritGlobalKeys, isValidRole } from '../protocol/global-keys';
-import { parseConditionKey, parseSubqueryValue } from '../sql/operator-registry';
+import { ConditionSpec, isSafeColumnName, parseConditionKey, parseSubqueryValue } from '../sql/operator-registry';
 import { parseColumnString, parseOrderString, parseGroupString, parseHavingString } from '../sql/column-parser';
 import { validateCastType } from '../sql/cast-types';
 import { parseJoinString } from '../sql/join-translator';
@@ -229,10 +229,17 @@ function applyDirectives(spec: TableSpec, config: Record<string, any>, _method: 
 
   for (const nullKey of ['@null', 'nullColumns']) {
     const nulls = config[nullKey];
-    if (Array.isArray(nulls)) {
-      nulls.forEach((n) => spec.nullColumns.add(String(n)));
-    } else if (typeof nulls === 'string') {
-      nulls.split(',').map((s) => s.trim()).filter(Boolean).forEach((n) => spec.nullColumns.add(n));
+    const names = Array.isArray(nulls)
+      ? nulls.map(String)
+      : typeof nulls === 'string'
+        ? nulls.split(',').map((s) => s.trim()).filter(Boolean)
+        : [];
+    // 置空列名会被拼进 INSERT/UPDATE 的标识符位置，必须与普通字段名走同一套白名单
+    for (const name of names) {
+      if (!isSafeColumnName(name)) {
+        throw errIllegalArgument(`@null 列名不合法：${name}`);
+      }
+      spec.nullColumns.add(name);
     }
   }
 
@@ -319,10 +326,7 @@ function applyMember(
     }
     if (method === RequestMethod.PUT) {
       if (key === 'id' || hasOperatorSuffix(key)) {
-        const condition = parseConditionKey(key, value);
-        if (condition) {
-          spec.conditions.push(condition);
-        }
+        registerCondition(spec, parseConditionKey(key, value));
       } else {
         ensureData(spec);
         (spec.data as Record<string, any>)[key] = value;
@@ -330,19 +334,13 @@ function applyMember(
       return;
     }
     // DELETE：全部进条件
-    const delCondition = parseConditionKey(key, value);
-    if (delCondition) {
-      spec.conditions.push(delCondition);
-    }
+    registerCondition(spec, parseConditionKey(key, value));
     return;
   }
 
   // 查询：引用赋值
   if (key.endsWith('@')) {
-    const condition = parseConditionKey(key, value);
-    if (condition) {
-      spec.conditions.push(condition);
-    }
+    registerCondition(spec, parseConditionKey(key, value));
     return;
   }
 
@@ -392,13 +390,18 @@ function applyMember(
   }
 
   // 查询：普通条件
-  const condition = parseConditionKey(key, value);
-  if (condition) {
-    if (condition.subquery) {
-      spec.subqueries.set(condition.rawKey, condition.subquery);
-    }
-    spec.conditions.push(condition);
+  registerCondition(spec, parseConditionKey(key, value));
+}
+
+/** 登记条件：带子查询的条件同步写入 spec.subqueries（读、写请求走同一入口，避免写路径漏登记） */
+function registerCondition(spec: TableSpec, condition: ConditionSpec | null): void {
+  if (!condition) {
+    return;
   }
+  if (condition.subquery) {
+    spec.subqueries.set(condition.rawKey, condition.subquery);
+  }
+  spec.conditions.push(condition);
 }
 
 function hasSubqueryMarker(value: Record<string, any>): boolean {

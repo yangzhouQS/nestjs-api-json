@@ -496,6 +496,10 @@ export class LocalAdminService {
       if (typeof fakeDelete !== 'object' || typeof fakeDelete.deletedKey !== 'string' || fakeDelete.deletedKey === '') {
         throw this.invalidParams(`upsert 行 ${candidate.name} 的 fakeDelete 形状不正确`);
       }
+      // 标记列名会被拼进 SQL 的标识符位置，必须与表名走同一套白名单
+      if (!TABLE_NAME_RE.test(fakeDelete.deletedKey)) {
+        throw this.invalidParams(`upsert 行 ${candidate.name} 的 fakeDelete.deletedKey 不合法: ${JSON.stringify(fakeDelete.deletedKey)}`);
+      }
       if (typeof fakeDelete.deletedValue !== 'number' || !Number.isFinite(fakeDelete.deletedValue)) {
         throw this.invalidParams(`upsert 行 ${candidate.name} 的 fakeDelete 形状不正确`);
       }

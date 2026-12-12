@@ -360,6 +360,15 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
       expect(res.body['[]'].map((i: any) => i.User.id)).toEqual([1, 2, 3, 4, 5, 7, 8]);
     });
 
+    it('{} 子查询 @column 数组形态与字符串形态等价', async () => {
+      const res = await ctx.post('/gets', {
+        '[]': { User: { 'id{}': { from: 'Moment', 'userId>': 0, '@column': ['userId'] } } },
+      }, LOGIN_2);
+      expect(res.body.code).toBe(200);
+      expect(res.body.total).toBe(7);
+      expect(res.body['[]'].map((i: any) => i.User.id)).toEqual([1, 2, 3, 4, 5, 7, 8]);
+    });
+
     it('引用不存在的表返回 404', async () => {
       const res = await ctx.post('/get', { User: { id: 1 }, Comment: { 'userId@': '/Ghost/id' } });
       expect(res.body.code).toBe(404);
@@ -420,6 +429,24 @@ describe('APIJSON 查询端点（SQLite 模拟）', () => {
       }, OWNER_1);
       expect(res.body.code).toBe(200);
       expect(res.body['[]'].length).toBeGreaterThanOrEqual(8);
+    });
+
+    it('FULL JOIN 的 total 包含右段无主表匹配的行（gets 与 heads 一致）', async () => {
+      await ctx.database.query('INSERT INTO `Login` (`userId`, `type`) VALUES (999, 0)', []);
+      try {
+        const list = await ctx.post('/gets', {
+          '[]': { User: { '@join': '|/Login/id/userId@', '@column': 'User.id,Login.userId:loginUserId' } },
+        }, OWNER_1);
+        expect(list.body.code).toBe(200);
+        expect(list.body.total).toBeGreaterThanOrEqual(9);
+        expect(list.body.total).toBe(list.body['[]'].length);
+
+        const head = await ctx.post('/heads', { '[]': { User: { '@join': '|/Login/id/userId@' } } }, OWNER_1);
+        expect(head.body.code).toBe(200);
+        expect(Number(head.body.total)).toBe(list.body.total);
+      } finally {
+        await ctx.database.query('DELETE FROM `Login` WHERE `userId` = 999', []);
+      }
     });
 
     it('@join 配置不合法返回 406', async () => {

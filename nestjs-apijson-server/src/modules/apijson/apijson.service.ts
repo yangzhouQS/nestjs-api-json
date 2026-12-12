@@ -35,6 +35,21 @@ interface ExecutedTable {
   total?: number;
 }
 
+/**
+ * 汇总 COUNT 结果。FULL/OUTER/SIDE JOIN 的 UNION 模拟会返回两行计数（左段 + 右段无主表匹配的行），
+ * 只取第一行会让 total 少算，因此对所有计数行求和；普通 COUNT 只有一行，结果不变
+ */
+function sumCountRows(rows: any[]): number {
+  if (rows.length === 0) {
+    return 0;
+  }
+  const isCountRow = (row: any) => row !== null && typeof row === 'object' && (row.total !== undefined || row.cnt !== undefined);
+  if (!rows.every(isCountRow)) {
+    return rows.length;
+  }
+  return rows.reduce((sum, row) => sum + Number(row.total ?? row.cnt ?? 0), 0);
+}
+
 @Injectable()
 export class APIJSONService {
   private readonly logger = new Logger(APIJSONService.name);
@@ -61,6 +76,7 @@ export class APIJSONService {
       this.verifier.verifyAccess(spec, visitor);
       this.verifier.applyOwnerFilter(spec, visitor);
       this.verifyJoinAccess(spec, visitor);
+      this.verifySubqueryAccess(spec, visitor);
     }
 
     if (hasWrite) {
@@ -86,16 +102,47 @@ export class APIJSONService {
     }
   }
 
-  /** JOIN 副表执行前逐表鉴权（错误行为与直接请求该表一致，覆盖 APP JOIN 与 SQL JOIN） */
+  /**
+   * JOIN 副表执行前逐表鉴权（错误行为与直接请求该表一致，覆盖 APP JOIN 与 SQL JOIN）。
+   * 副表会随主表一起返回多行数据，所以按主表的请求方法校验：
+   * 否则“允许 get、禁止 gets”的表可以经 /gets 或 /heads 的 JOIN 被读出
+   */
   private verifyJoinAccess(spec: TableSpec, visitor: Visitor): void {
     for (const join of spec.joins) {
       const joinSpec = createEmptyTableSpec({
         name: join.table,
         responseKey: join.table,
         path: `${spec.path}/@join/${join.table}`,
-        method: RequestMethod.GET,
+        method: spec.method,
       });
       this.verifier.verifyAccess(joinSpec, visitor);
+    }
+  }
+
+  /**
+   * @from 子查询执行前逐表鉴权（读请求与写请求都覆盖）。
+   * 子查询只提供成员判断，推断能力不超过对目标表的单行读取，因此按 GET 角色列校验；
+   * 不校验的话，无权限用户可以借 IN (SELECT ...) 对任意表做条件推理
+   */
+  private verifySubqueryAccess(spec: TableSpec, visitor: Visitor): void {
+    const tables = new Set<string>();
+    for (const subquery of spec.subqueries.values()) {
+      tables.add(subquery.table);
+    }
+    // 兜底：直接扫描条件列表，不依赖解析期是否登记到 spec.subqueries
+    for (const condition of spec.conditions) {
+      if (condition.subquery) {
+        tables.add(condition.subquery.table);
+      }
+    }
+    for (const table of tables) {
+      const subSpec = createEmptyTableSpec({
+        name: table,
+        responseKey: table,
+        path: `${spec.path}/${table}`,
+        method: RequestMethod.GET,
+      });
+      this.verifier.verifyAccess(subSpec, visitor);
     }
   }
 
@@ -157,11 +204,11 @@ export class APIJSONService {
       const result = executed.get(spec.name)!;
 
       if (spec.method === RequestMethod.HEAD || spec.method === RequestMethod.HEADS) {
-        const total = result.rows[0]?.total ?? result.rows[0]?.cnt ?? result.rows.length;
+        const total = sumCountRows(result.rows);
         if (spec.isArray) {
-          results.total = Number(total);
+          results.total = total;
         } else {
-          results[spec.name] = Number(total);
+          results[spec.name] = total;
         }
         continue;
       }
@@ -331,7 +378,7 @@ export class APIJSONService {
     const params = substituteReferenceParams(built.params, store);
     const raw = await queryFn(built.sql, params);
     const rows = this.database.normalizeRows(raw);
-    return Number(rows[0]?.total ?? rows[0]?.cnt ?? 0);
+    return sumCountRows(rows);
   }
 
   private async executeAppJoins(

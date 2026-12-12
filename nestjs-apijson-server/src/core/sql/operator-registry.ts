@@ -151,7 +151,7 @@ export function parseConditionKey(rawKey: string, value: any): ConditionSpec | n
   return { rawKey, column: rawKey, operator: 'equal', value, negate: false };
 }
 
-/** 解析子查询值（{from: ...} 对象）：提取表/条件/投影列/范围语义 */
+/** 解析子查询值（{from: ...} 对象）：提取表/条件/投影列/范围语义；表名与列名都进入 SQL 标识符位置，必须过白名单 */
 export function parseSubqueryValue(value: any): SubquerySpec | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
@@ -160,23 +160,30 @@ export function parseSubqueryValue(value: any): SubquerySpec | null {
   if (typeof from !== 'string') {
     return null;
   }
+  if (!isSafeColumnName(from)) {
+    throw errIllegalArgument(`子查询表名不合法：${from}`);
+  }
   const where: Record<string, any> = { ...value };
   delete where.from;
   delete where['@from'];
   delete where.range;
+  const rawColumns = where['@column'];
+  const columns = Array.isArray(rawColumns)
+    ? rawColumns.map((column) => String(column).trim()).filter(Boolean)
+    : typeof rawColumns === 'string'
+      ? rawColumns.split(',').map((column) => column.trim()).filter(Boolean)
+      : undefined;
+  delete where['@column'];
+  for (const column of columns ?? []) {
+    if (!isSafeColumnName(column)) {
+      throw errIllegalArgument(`子查询列名不合法：${column}`);
+    }
+  }
   return {
     table: from,
     where,
     range: value.range === 'ANY' ? 'ANY' : 'ALL',
-    columns: Array.isArray(where['@column'])
-      ? (delete where['@column'], where['@column'])
-      : typeof where['@column'] === 'string'
-        ? (() => {
-            const cols = where['@column'].split(',').map((c: string) => c.trim());
-            delete where['@column'];
-            return cols;
-          })()
-        : undefined,
+    columns,
   };
 }
 

@@ -12,6 +12,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { RequestMethod } from '@/core/protocol/request-method';
 import { ErrorCode, errConflict, errForbidden, errIllegalArgument, errNotLoggedIn } from '@/core/protocol/error-codes';
 import { isRoleAtLeast } from '@/core/protocol/global-keys';
+import { isSafeColumnName } from '@/core/sql/operator-registry';
 import { TableSpec } from '@/core/parser/table-spec';
 import { MetadataService, RequestStructure } from './metadata.service';
 import { getCurrentVisitor, Visitor } from '../auth/visitor-context';
@@ -166,6 +167,10 @@ export class AccessVerifierService {
     const config = this.metadata.getFakeDeleteConfig(spec.name);
     if (!config) {
       return undefined;
+    }
+    // 标记列名来自 access 表配置，会被拼进 WHERE 与 UPDATE SET 的标识符位置，必须过白名单
+    if (!isSafeColumnName(String(config.deletedKey))) {
+      throw errIllegalArgument(`表 ${spec.name} 的假删标记列名不合法：${config.deletedKey}`);
     }
     if (spec.method !== RequestMethod.DELETE && spec.method !== RequestMethod.POST) {
       spec.forcedWheres.push({

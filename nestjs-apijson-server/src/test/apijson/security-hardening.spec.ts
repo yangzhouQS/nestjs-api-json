@@ -15,6 +15,7 @@ import {
   LOGIN_2,
 } from '@/test/sqlite-test.util';
 import { seedSqliteDatabase } from '@/modules/database/sqlite-seeder';
+import { LocalAdminService } from '@/modules/local-admin/local-admin.service';
 
 const ROLE_ALL = '["UNKNOWN","LOGIN","CONTACT","CIRCLE","OWNER","ADMIN"]';
 const ADVANCED_ROUTES = [
@@ -230,6 +231,168 @@ describe('安全加固（SQLite 模拟）', () => {
 
     it('@raw 值含 select 返回 406（OWNER 也不放行）', async () => {
       const res = await ctx.post('/get', { User: { '@raw': 'id', id: '1 OR (select id from Privacy)' } }, OWNER_1);
+      expect(res.body.code).toBe(406);
+    });
+  });
+
+  describe('F4 补充：JOIN 副表按请求方法鉴权', () => {
+    it('允许 get 但禁止 gets 的表，经 /gets 的 JOIN 读取被拒，经 /get 的 JOIN 仍可用', async () => {
+      const original = await ctx.database.query("SELECT `get`, `gets` FROM `access` WHERE name = 'Login'", []);
+      const baseline = await ctx.post('/get', { User: { id: 1, '@join': '@/Login/id/userId' } }, OWNER_1);
+      expect(baseline.body.code).toBe(200);
+      try {
+        await ctx.database.query("UPDATE `access` SET `gets` = '[]' WHERE name = 'Login'", []);
+        await ctx.metadata.reload();
+
+        const direct = await ctx.post('/gets', { '[]': { Login: {} } }, OWNER_1);
+        expect(direct.body.code).toBe(403);
+
+        const viaJoin = await ctx.post('/gets', { '[]': { User: { id: 1, '@join': '@/Login/id/userId' } } }, OWNER_1);
+        expect(viaJoin.body.code).toBe(403);
+        expect(viaJoin.body.msg).toContain('Login');
+        expect(viaJoin.body['[]']).toBeUndefined();
+
+        const viaGet = await ctx.post('/get', { User: { id: 1, '@join': '@/Login/id/userId' } }, OWNER_1);
+        expect(viaGet.body.code).toBe(200);
+        expect(viaGet.body.User.Login).toBeTruthy();
+      } finally {
+        await ctx.database.query("UPDATE `access` SET `gets` = ? WHERE name = 'Login'", [original.rows[0].gets]);
+        await ctx.metadata.reload();
+      }
+    });
+  });
+
+  describe('F6 标识符白名单：@null 列名与假删标记列名', () => {
+    const readMoment = async () =>
+      (await ctx.post('/get', { Moment: { id: 1, '@column': 'id,content,date' } }, LOGIN_2)).body.Moment;
+
+    it('PUT 的 @null 列名含反引号返回 406，数据不被改动', async () => {
+      const before = await readMoment();
+      const res = await ctx.post(
+        '/put',
+        { Moment: { id: 1, '@null': ['content` = (SELECT `password` FROM `Privacy` WHERE `id` = 1), `date'] } },
+        LOGIN_2,
+      );
+      expect(res.body.code).toBe(406);
+      const after = await readMoment();
+      expect(after).toEqual(before);
+      expect(after.content).not.toBe('apijson123');
+    });
+
+    it('PUT 的 @null 字符串形态同样校验', async () => {
+      const res = await ctx.post('/put', { Moment: { id: 1, '@null': 'date` = `id' } }, LOGIN_2);
+      expect(res.body.code).toBe(406);
+    });
+
+    it('POST 的 @null 列名含反引号返回 406', async () => {
+      const res = await ctx.post('/post', { Moment: { userId: 2, content: 'x', '@null': ['content`), (`date'] } }, LOGIN_2);
+      expect(res.body.code).toBe(406);
+    });
+
+    it('合法的 @null 仍然生效', async () => {
+      const original = await readMoment();
+      const res = await ctx.post('/put', { Moment: { id: 1, '@null': ['date'] } }, LOGIN_2);
+      expect(res.body.code).toBe(200);
+      expect((await readMoment()).date).toBeNull();
+      await ctx.post('/put', { Moment: { id: 1, date: original.date } }, LOGIN_2);
+      expect((await readMoment()).date).toBe(original.date);
+    });
+
+    it('假删标记列名不合法时拒绝保存', async () => {
+      const roles = ['UNKNOWN', 'LOGIN', 'OWNER', 'ADMIN'];
+      await expect(
+        ctx.app.get(LocalAdminService).call('access.save', {
+          upsert: [
+            {
+              name: 'Moment',
+              get: roles,
+              head: roles,
+              gets: roles,
+              heads: roles,
+              post: ['OWNER'],
+              put: ['OWNER'],
+              delete: ['OWNER'],
+              fakeDelete: { deletedKey: 'deleted` = 1, `date', deletedValue: 1 },
+            },
+          ],
+          remove: [],
+        }),
+      ).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    });
+
+    it('库里的假删标记列名不合法时请求被拒绝，而不是拼进 SQL', async () => {
+      const original = await ctx.database.query("SELECT `fake_delete` FROM `access` WHERE name = 'Moment'", []);
+      try {
+        await ctx.database.query("UPDATE `access` SET `fake_delete` = ? WHERE name = 'Moment'", [
+          JSON.stringify({ deletedKey: 'deleted` IS NULL OR 1=1 -- ', deletedValue: 1 }),
+        ]);
+        await ctx.metadata.reload();
+        const res = await ctx.post('/get', { Moment: { id: 1 } });
+        expect(res.body.code).toBe(406);
+      } finally {
+        await ctx.database.query("UPDATE `access` SET `fake_delete` = ? WHERE name = 'Moment'", [original.rows[0].fake_delete]);
+        await ctx.metadata.reload();
+      }
+    });
+  });
+
+  describe('F7 @from 子查询逐表鉴权与标识符校验', () => {
+    const inference = (fromTable: string, column = 'id') => ({
+      '[]': { count: 0, User: { 'id{}': { from: fromTable, 'balance>': 90000, '@column': column } } },
+    });
+
+    it('LOGIN 用户借子查询对 Privacy 做条件推理被拒（403）', async () => {
+      const direct = await ctx.post('/get', { Privacy: { id: 1 } }, LOGIN_2);
+      expect(direct.body.code).toBe(403);
+
+      const res = await ctx.post('/gets', inference('Privacy'), LOGIN_2);
+      expect(res.body.code).toBe(403);
+      expect(res.body.msg).toContain('Privacy');
+      expect(res.body.total).toBeUndefined();
+    });
+
+    it('写请求里的子查询同样鉴权', async () => {
+      const res = await ctx.post(
+        '/put',
+        { Moment: { 'id{}': { from: 'Privacy', 'balance>': 90000, '@column': 'userId' }, content: 'x' } },
+        LOGIN_2,
+      );
+      expect(res.body.code).toBe(403);
+      expect(res.body.msg).toContain('Privacy');
+    });
+
+    it('有读权限时子查询仍然可用', async () => {
+      const res = await ctx.post('/gets', inference('Privacy'), OWNER_1);
+      expect(res.body.code).toBe(200);
+      expect(res.body.total).toBe(1);
+    });
+
+    it('有权限时写请求里的子查询条件正常生效', async () => {
+      const condition = { from: 'Privacy', 'balance>': 90000, '@column': 'userId' };
+      const before = await ctx.post('/gets', { '[]': { Moment: { 'userId{}': condition } } }, ADMIN);
+      expect(before.body.code).toBe(200);
+      expect(before.body.total).toBeGreaterThanOrEqual(1);
+
+      const res = await ctx.post('/put', { Moment: { 'userId{}': condition, content: '子查询条件更新' } }, ADMIN);
+      expect(res.body.code).toBe(200);
+      expect(res.body.Moment.count).toBe(before.body.total);
+
+      for (const item of before.body['[]']) {
+        await ctx.post('/put', { Moment: { id: item.Moment.id, content: item.Moment.content } }, ADMIN);
+      }
+      const after = await ctx.post('/gets', {
+        '[]': { count: 100, Moment: { content: '子查询条件更新' } },
+      }, ADMIN);
+      expect(after.body.total).toBe(0);
+    });
+
+    it('子查询表名含反引号返回 406（OWNER 也不放行）', async () => {
+      const res = await ctx.post('/gets', inference('Privacy` WHERE 1=0 UNION SELECT 7 FROM `Privacy'), OWNER_1);
+      expect(res.body.code).toBe(406);
+    });
+
+    it('子查询 @column 含反引号返回 406', async () => {
+      const res = await ctx.post('/gets', inference('Privacy', 'id`, `password'), OWNER_1);
       expect(res.body.code).toBe(406);
     });
   });

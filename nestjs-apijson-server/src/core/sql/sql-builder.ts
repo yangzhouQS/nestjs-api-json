@@ -173,9 +173,10 @@ export function buildTableSQL(spec: TableSpec, options: BuildOptions = {}): Buil
     case RequestMethod.POST:
       return buildInsert(spec);
     case RequestMethod.PUT:
-      return buildUpdate(spec, options.databaseType);
+      // UPDATE/DELETE 复用同一个上下文：WHERE 里的子查询条件需要 buildSubquery 回调，否则会退化成无法绑定的参数
+      return buildUpdate(spec, ctx, options.databaseType);
     case RequestMethod.DELETE:
-      return buildDelete(spec, options.databaseType);
+      return buildDelete(spec, ctx);
     case RequestMethod.HEAD:
     case RequestMethod.HEADS:
       return buildSelectOrCount(spec, ctx, true);
@@ -319,7 +320,7 @@ function buildInsert(spec: TableSpec): BuiltSQL {
   return { sql, params };
 }
 
-function buildUpdate(spec: TableSpec, databaseType?: string): BuiltSQL {
+function buildUpdate(spec: TableSpec, ctx: BuildContext, databaseType?: string): BuiltSQL {
   const data = (Array.isArray(spec.data) ? spec.data[0] : spec.data) as Record<string, any> | undefined;
   const setKeys = data ? Object.keys(data).filter((k) => !k.startsWith('@')) : [];
   if (setKeys.length === 0 && spec.nullColumns.size === 0) {
@@ -337,18 +338,15 @@ function buildUpdate(spec: TableSpec, databaseType?: string): BuiltSQL {
     setParts.push(`${Q}${key}${Q} = ${cast ? `CAST(? AS ${castTypeForDialect(cast, databaseType)})` : '?'}`);
   }
   for (const nullCol of spec.nullColumns) {
+    // 解析期已校验，这里兜底：置空列名直接进入 SET 子句的标识符位置
+    if (!isSafeColumnName(nullCol)) {
+      throw errIllegalArgument(`@null 列名不合法：${nullCol}`);
+    }
     if (!setKeys.includes(nullCol)) {
       setParts.push(`${Q}${nullCol}${Q} = NULL`);
     }
   }
 
-  const ctx: BuildContext = {
-    quote: Q,
-    rawKeys: spec.rawKeys,
-    castMap: spec.castMap,
-    nullColumns: spec.nullColumns,
-    databaseType,
-  };
   const where = buildWhere(spec, ctx, params);
   if (!where) {
     throw errConditionError('更新操作必须带 WHERE 条件（如 id）');
@@ -358,8 +356,7 @@ function buildUpdate(spec: TableSpec, databaseType?: string): BuiltSQL {
   return { sql, params };
 }
 
-function buildDelete(spec: TableSpec, databaseType?: string): BuiltSQL {
-  const ctx: BuildContext = { quote: Q, rawKeys: spec.rawKeys, castMap: spec.castMap, nullColumns: spec.nullColumns, databaseType };
+function buildDelete(spec: TableSpec, ctx: BuildContext): BuiltSQL {
   const params: SqlParam[] = [];
   const where = buildWhere(spec, ctx, params);
   if (!where) {
