@@ -78,10 +78,11 @@ export class AccessVerifierService {
   }
 
   /** OWNER 行级过滤：表含 userId 列且访问者角色为 OWNER 以下时按 @role=OWNER 注入 */
-  applyOwnerFilter(spec: TableSpec, visitor: Visitor = getCurrentVisitor()): void {
+  async applyOwnerFilter(spec: TableSpec, visitor: Visitor = getCurrentVisitor()): Promise<void> {
     if (spec.role !== 'OWNER' || visitor.id === null) {
       return;
     }
+    await this.metadata.ensureTableColumns(spec.name);
     const userIdKey = this.guessUserIdKey(spec);
     if (userIdKey) {
       spec.forcedWheres.push({ sql: `\`${userIdKey}\` = ?`, params: [visitor.id] });
@@ -89,6 +90,11 @@ export class AccessVerifierService {
   }
 
   private guessUserIdKey(spec: TableSpec): string | null {
+    // 表结构已知且没有 userId 列时，行归属过滤不适用，直接跳过（避免拼出不存在的列导致 SQL 错误）
+    const columns = this.metadata.getTableColumns(spec.name);
+    if (columns && !columns.has('userId')) {
+      return null;
+    }
     if (spec.data && !Array.isArray(spec.data) && spec.data['userId'] !== undefined) {
       return 'userId';
     }

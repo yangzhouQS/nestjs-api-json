@@ -1,4 +1,4 @@
-/**
+﻿/**
  * APIJSON 主流水线编排服务（对齐官方 AbstractParser.parseResponse 时序）
  * parse -> verifyAccess(逐表) -> build -> execute(拓扑顺序/事务/缓存/APP JOIN) -> compose(官方响应)
  */
@@ -74,7 +74,7 @@ export class APIJSONService {
 
     for (const spec of this.iterSpecs(parsed.tables)) {
       this.verifier.verifyAccess(spec, visitor);
-      this.verifier.applyOwnerFilter(spec, visitor);
+      await this.verifier.applyOwnerFilter(spec, visitor);
       this.verifyJoinAccess(spec, visitor);
       this.verifySubqueryAccess(spec, visitor);
     }
@@ -500,3 +500,4 @@ export class APIJSONService {
     }
   }
 }
+

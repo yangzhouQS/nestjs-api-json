@@ -105,6 +105,13 @@ describe('权限矩阵与 HTTP 端点（SQLite 模拟）', () => {
       expect(res.body.total).toBe(4);
     });
 
+    it('没有 userId 列的表声明 @role OWNER 不注入也不报错（200）', async () => {
+      // 回归：User 表没有 userId 列，之前会拼出 userId = ? 导致 500 no such column
+      const res = await ctx.post('/get', { User: { '@role': 'OWNER', id: 1 } }, OWNER_1);
+      expect(res.body.code).toBe(200);
+      expect(res.body.User.id).toBe(1);
+    });
+
     it('OWNER 写操作同样受行级过滤', async () => {
       // 用户 1(OWNER) 更新用户 2 的动态：userId 过滤导致 0 行
       const res = await ctx.post('/put', { Moment: { id: 2, '@role': 'OWNER', content: 'hijack' } }, OWNER_1);

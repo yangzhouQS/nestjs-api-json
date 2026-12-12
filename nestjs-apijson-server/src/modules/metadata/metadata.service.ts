@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 元数据服务：access 权限矩阵 + request 写预校验结构 + 假删配置
  * 对齐官方 SYSTEM_ACCESS_MAP / ACCESS_MAP / ACCESS_FAKE_DELETE_MAP / REQUEST_MAP：
  * - 唯一来源：access 表运行时加载（60s 轮询刷新），fail-closed
@@ -40,6 +40,7 @@ export class MetadataService implements OnModuleInit {
   private readonly logger = new Logger(MetadataService.name);
   private accessMap = new Map<string, AccessEntry>();
   private requestMap = new Map<string, RequestStructure>();
+  private tableColumns = new Map<string, Set<string>>();
   private refreshTimer?: NodeJS.Timeout;
   private accessUnavailable = false;
   private accessUnavailableLogged = false;
@@ -155,6 +156,53 @@ export class MetadataService implements OnModuleInit {
     }
   }
 
+  /**
+   * 表结构缓存：记录列名集合（sqlite 用 PRAGMA table_info，mysql 用 SHOW COLUMNS）。
+   * 按需加载并去重并发；单表加载失败返回 undefined（调用方按"列未知"回退），不缓存失败结果
+   */
+  private tableColumnsLoading = new Map<string, Promise<Set<string> | undefined>>();
+
+  async ensureTableColumns(table: string): Promise<Set<string> | undefined> {
+    const cached = this.tableColumns.get(table);
+    if (cached) {
+      return cached;
+    }
+    const inFlight = this.tableColumnsLoading.get(table);
+    if (inFlight) {
+      return inFlight;
+    }
+    const promise = (async () => {
+      try {
+        const type = this.databaseService.getDatabaseType();
+        const columnsResult = await this.databaseService.query(
+          type === 'sqlite' ? `PRAGMA table_info(\`${table}\`)` : `SHOW COLUMNS FROM \`${table}\``,
+          [],
+        );
+        const names = new Set<string>();
+        for (const columnRow of this.databaseService.normalizeRows(columnsResult) as any[]) {
+          const name = type === 'sqlite' ? columnRow.name : columnRow.Field;
+          if (name) {
+            names.add(String(name));
+          }
+        }
+        this.tableColumns.set(table, names);
+        return names;
+      } catch {
+        // 读取失败（如表不存在）：不缓存，调用方按"列未知"回退
+        return undefined;
+      } finally {
+        this.tableColumnsLoading.delete(table);
+      }
+    })();
+    this.tableColumnsLoading.set(table, promise);
+    return promise;
+  }
+
+  /** 表的列名集合；尚未加载或加载失败时返回 undefined */
+  getTableColumns(table: string): Set<string> | undefined {
+    return this.tableColumns.get(table);
+  }
+
   getAccessEntry(table: string): AccessEntry | undefined {
     return this.accessMap.get(table);
   }
@@ -189,3 +237,4 @@ export class MetadataService implements OnModuleInit {
     }
   }
 }
+
